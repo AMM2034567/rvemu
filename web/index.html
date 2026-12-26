@@ -1,0 +1,82 @@
+<!DOCTYPE html>
+<html lang="en">
+<head>
+  <meta charset="UTF-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1.0" />
+  <title>rvemu — RISC-V (RV32IMA / RV64IMAC) in the Browser</title>
+  <link rel="stylesheet" href="style.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="topbar">
+      <div class="brand">
+        <span id="arch-badge" class="badge">RV32IMA</span>
+        <h1>rvemu</h1>
+        <span id="arch-sub" class="sub">8.7 KB C→Wasm RISC-V Emulator</span>
+      </div>
+      <div class="metrics">
+        <span id="status-pill" class="pill idle">IDLE</span>
+        <span class="metric">PC <code id="metric-pc">0x80000000</code></span>
+        <span class="metric">MIPS <code id="metric-mips">0.0</code></span>
+        <span class="metric">INSN <code id="metric-insn">0</code></span>
+        <span id="metric-cow-wrap" class="metric hidden">CoW <code id="metric-cow">0 sec</code></span>
+      </div>
+    </header>
+
+    <section class="toolbar">
+      <div class="toolbar-group">
+        <div class="seg" role="group" aria-label="Architecture">
+          <button id="arch-rv32" class="seg-btn active" type="button">RV32IMA</button>
+          <button id="arch-rv64" class="seg-btn" type="button">RV64IMAC</button>
+        </div>
+        <button id="btn-demo" class="btn btn-primary" type="button">Boot Demo ROM</button>
+        <label class="btn" for="file-image">
+          Load Image…
+          <input id="file-image" type="file" hidden />
+        </label>
+        <label class="btn" for="file-dtb">
+          Load DTB…
+          <input id="file-dtb" type="file" hidden />
+        </label>
+        <label id="lbl-disk" class="btn hidden" for="file-disk">
+          Load Disk…
+          <input id="file-disk" type="file" hidden />
+        </label>
+        <label id="lbl-bios" class="btn hidden" for="file-bios">
+          Load BIOS…
+          <input id="file-bios" type="file" hidden />
+        </label>
+        <select id="ram-select" class="select" aria-label="RAM size">
+          <option value="16">16 MiB RAM</option>
+          <option value="32">32 MiB RAM</option>
+          <option value="64" selected>64 MiB RAM</option>
+          <option value="128">128 MiB RAM</option>
+          <option value="256">256 MiB RAM</option>
+        </select>
+        <button id="btn-boot-custom" class="btn" type="button" disabled>Boot Custom</button>
+      </div>
+      <div class="toolbar-group">
+        <button id="btn-clear-cow" class="btn hidden" type="button" title="Clear persisted IndexedDB CoW sectors">Clear CoW</button>
+        <button id="btn-reset" class="btn" type="button">Reset</button>
+        <button id="btn-clear" class="btn" type="button">Clear</button>
+      </div>
+    </section>
+
+    <div id="file-info" class="file-info">
+      Loaded: <strong>demo.bin</strong> (built-in bare-metal RV32IMA shell) — drag &amp; drop a kernel <code>Image</code>, <code>.dtb</code>, or <code>.img</code> disk anywhere here.
+    </div>
+
+    <main id="terminal-wrap" class="terminal-wrap" tabindex="0" aria-label="RISC-V serial terminal">
+      <pre id="terminal" class="terminal"></pre>
+      <textarea id="term-input" class="term-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal keyboard input"></textarea>
+    </main>
+
+    <footer class="footer">
+      <span id="mmio-footer">MMIO: UART <code>0x10000000</code> · CLINT <code>0x11000000</code> · Syscon <code>0x11100000</code> · RAM <code>0x80000000</code></span>
+      <span>100% client-side · Zero dependencies · GitHub Pages ready</span>
+    </footer>
+  </div>
+
+  <script src="app.js"></script>
+</body>
+</html>

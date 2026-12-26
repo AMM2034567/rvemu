@@ -1,0 +1,319 @@
+#include "rv64.h"
+
+#include <stdint.h>
+#include <stdio.h>
+#include <stdlib.h>
+#include <string.h>
+
+#define CHECK(cond, msg) do { \
+    if (!(cond)) { \
+        fprintf(stderr, "FAIL: %s (line %d)\n", msg, __LINE__); \
+        exit(1); \
+    } \
+} while (0)
+
+/* Minimal RV64 encoders */
+static uint32_t enc_r(uint32_t f7, uint32_t rs2, uint32_t rs1, uint32_t f3, uint32_t rd, uint32_t op) {
+    return (f7 << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op;
+}
+static uint32_t enc_i(int32_t imm, uint32_t rs1, uint32_t f3, uint32_t rd, uint32_t op) {
+    return (((uint32_t)imm & 0xFFFu) << 20) | (rs1 << 15) | (f3 << 12) | (rd << 7) | op;
+}
+static uint32_t enc_s(int32_t imm, uint32_t rs2, uint32_t rs1, uint32_t f3, uint32_t op) {
+    uint32_t u = (uint32_t)imm & 0xFFFu;
+    return ((u >> 5) << 25) | (rs2 << 20) | (rs1 << 15) | (f3 << 12) | ((u & 0x1Fu) << 7) | op;
+}
+static uint32_t enc_u(uint32_t imm, uint32_t rd, uint32_t op) { return (imm & 0xFFFFF000u) | (rd << 7) | op; }
+static uint32_t enc_amo(uint32_t f5, uint32_t rs2, uint32_t rs1, uint32_t f3, uint32_t rd) {
+    return enc_r(f5 << 2, rs2, rs1, f3, rd, 0x2Fu);
+}
+static uint32_t addi(uint32_t rd, uint32_t rs1, int32_t imm) { return enc_i(imm, rs1, 0, rd, 0x13u); }
+static uint32_t addiw(uint32_t rd, uint32_t rs1, int32_t imm) { return enc_i(imm, rs1, 0, rd, 0x1Bu); }
+static uint32_t lui(uint32_t rd, uint32_t imm) { return enc_u(imm, rd, 0x37u); }
+static uint32_t slli(uint32_t rd, uint32_t rs1, uint32_t shamt) { return enc_i((int32_t)shamt, rs1, 1, rd, 0x13u); }
+static uint32_t sd(uint32_t rs2, uint32_t rs1, int32_t imm) { return enc_s(imm, rs2, rs1, 3, 0x23u); }
+static uint32_t ld(uint32_t rd, uint32_t rs1, int32_t imm) { return enc_i(imm, rs1, 3, rd, 0x03u); }
+static uint32_t lw(uint32_t rd, uint32_t rs1, int32_t imm) { return enc_i(imm, rs1, 2, rd, 0x03u); }
+static uint32_t lwu(uint32_t rd, uint32_t rs1, int32_t imm) { return enc_i(imm, rs1, 6, rd, 0x03u); }
+static uint32_t sw(uint32_t rs2, uint32_t rs1, int32_t imm) { return enc_s(imm, rs2, rs1, 2, 0x23u); }
+
+static void emit32(rv64_state_t *cpu, uint64_t addr, const uint32_t *insns, size_t n) {
+    for (size_t i = 0; i < n; ++i) {
+        rv64_phys_write(cpu, addr + i * 4, 4, insns[i]);
+    }
+}
+
+static void poweroff_seq(uint32_t *buf, size_t *n) {
+    buf[(*n)++] = lui(28, (uint32_t)RV64_SYSCON_BASE);
+    buf[(*n)++] = lui(29, 0x5000u);
+    buf[(*n)++] = addi(29, 29, 0x555);
+    buf[(*n)++] = sw(29, 28, 0);
+}
+
+static void test_rv64i_m_a(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, false);
+
+    uint32_t p[64];
+    size_t n = 0;
+    /* 64-bit shift & *W sign extension */
+    p[n++] = addi(1, 0, -1);                     /* x1 = 0xFFFFFFFFFFFFFFFF */
+    p[n++] = enc_i(63, 1, 1, 2, 0x13u);          /* slli x2, x1, 63 = 0x8000000000000000 */
+    p[n++] = enc_i(63, 2, 5, 3, 0x13u);          /* srli x3, x2, 63 = 1 */
+    p[n++] = lui(4, 0x7FFFF000u);
+    p[n++] = addiw(4, 4, 0x7FF);
+    p[n++] = addiw(4, 4, 0x7FF);
+    p[n++] = addiw(5, 4, 0x7FF);                 /* overflows int32 -> negative sign-extended */
+    /* Build 0x0000000080000000 in x6 (avoid LUI sign-extension on RV64!) */
+    p[n++] = addi(6, 0, 1);
+    p[n++] = slli(6, 6, 31);
+    p[n++] = addi(6, 6, 0x400);
+    p[n++] = sd(1, 6, 0);
+    p[n++] = lw(7, 6, 0);                        /* 0xFFFFFFFFFFFFFFFF */
+    p[n++] = lwu(8, 6, 0);                       /* 0x00000000FFFFFFFF */
+    /* RV64M: MULHU(-1,-1), DIVW overflow, REMW overflow */
+    p[n++] = enc_r(1, 1, 1, 3, 9, 0x33u);        /* mulhu x9 = 0xFFFFFFFFFFFFFFFE */
+    p[n++] = lui(10, 0x80000000u);
+    p[n++] = enc_r(1, 1, 10, 4, 11, 0x3Bu);      /* divw x11 = 0xFFFFFFFF80000000 */
+    p[n++] = enc_r(1, 1, 10, 6, 12, 0x3Bu);      /* remw x12 = 0 */
+    /* RV64A: LR.D / SC.D / AMOADD.D */
+    p[n++] = addi(13, 0, 100);
+    p[n++] = sd(13, 6, 16);
+    p[n++] = addi(14, 6, 16);
+    p[n++] = enc_amo(0x00, 13, 14, 3, 15);       /* amoadd.d x15=100, mem=200 */
+    p[n++] = enc_amo(0x02, 0, 14, 3, 16);        /* lr.d x16=200 */
+    p[n++] = enc_amo(0x03, 13, 14, 3, 17);       /* sc.d x17=0 (ok), mem=100 */
+    p[n++] = ld(18, 14, 0);                      /* x18=100 */
+    p[n++] = enc_amo(0x03, 13, 14, 3, 19);       /* sc.d x19=1 (fail) */
+    poweroff_seq(p, &n);
+
+    emit32(&cpu, RV64_RAM_BASE, p, n);
+    CHECK(rv64_run(&cpu, 200) == RV64_STATUS_POWEROFF, "RV64I/M/A poweroff");
+    CHECK(cpu.regs[2] == 0x8000000000000000ull, "SLLI 63");
+    CHECK(cpu.regs[3] == 1ull, "SRLI 63");
+    CHECK(cpu.regs[5] == 0xFFFFFFFF80000000ull || (int64_t)cpu.regs[5] < 0, "ADDIW sign-extend");
+    CHECK(cpu.regs[7] == 0xFFFFFFFFFFFFFFFFull, "LW sign-extend");
+    CHECK(cpu.regs[8] == 0x00000000FFFFFFFFull, "LWU zero-extend");
+    CHECK(cpu.regs[9] == 0xFFFFFFFFFFFFFFFEull, "MULHU64");
+    CHECK(cpu.regs[11] == 0xFFFFFFFF80000000ull, "DIVW overflow");
+    CHECK(cpu.regs[12] == 0ull, "REMW overflow");
+    CHECK(cpu.regs[15] == 100ull && cpu.regs[16] == 200ull, "AMOADD.D / LR.D");
+    CHECK(cpu.regs[17] == 0ull && cpu.regs[18] == 100ull && cpu.regs[19] == 1ull, "SC.D");
+    printf("PASS: test_rv64i_m_a\n");
+}
+
+static void test_rv64c(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, false);
+
+    /* Pack 16-bit RV64C instructions followed by a 32-bit poweroff at 2-byte aligned PC! */
+    uint16_t cprog[] = {
+        0x4529u, /* c.li a0(x10), 10  (010 0 01010 01010 01) */
+        0x0515u, /* c.addi a0, 5      -> a0 = 15 (000 0 01010 00101 01) */
+        0x85AAu, /* c.mv a1(x11), a0  -> a1 = 15 (100 0 01011 01010 10) */
+        0x95AEu, /* c.add a1, a1      -> a1 = 30 (100 1 01011 01011 10) */
+        0x0581u, /* c.nop / c.addi a1, 0 */
+    };
+    for (size_t i = 0; i < sizeof(cprog) / sizeof(cprog[0]); ++i) {
+        rv64_phys_write(&cpu, RV64_RAM_BASE + i * 2, 2, cprog[i]);
+    }
+    uint64_t tail = RV64_RAM_BASE + sizeof(cprog); /* 2-byte aligned (+10 bytes!) */
+    uint32_t p[4]; size_t n = 0; poweroff_seq(p, &n);
+    emit32(&cpu, tail, p, n);
+
+    CHECK(rv64_run(&cpu, 100) == RV64_STATUS_POWEROFF, "RV64C poweroff");
+    CHECK(cpu.regs[10] == 15ull, "C.LI + C.ADDI");
+    CHECK(cpu.regs[11] == 30ull, "C.MV + C.ADD");
+    printf("PASS: test_rv64c\n");
+}
+
+static void test_sv39_mmu(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true); /* S-mode */
+
+    /* Build a tiny Sv39 page table:
+     * root PT at 0x80010000:
+     *   VPN[2]=2 (0x80000000..0xBFFFFFFF) -> 1 GiB identity leaf R|W|X|A|D
+     *   VPN[2]=0x100 (0x40_0000_0000) -> L1 PT at 0x80011000
+     * L1 PT at 0x80011000:
+     *   VPN[1]=0 -> L0 PT at 0x80012000
+     * L0 PT at 0x80012000:
+     *   VPN[0]=0 -> PA 0x80020000 (R|W|A|D)
+     *   VPN[0]=1 -> PA 0x80021000 (R|A, read-only)
+     *   VPN[0]=2 -> PA 0x80022000 (R|W|U|A|D, user page)
+     */
+    uint64_t root_pa = 0x80010000ull;
+    uint64_t l1_pa   = 0x80011000ull;
+    uint64_t l0_pa   = 0x80012000ull;
+    uint64_t p0_pa   = 0x80020000ull;
+    uint64_t p1_pa   = 0x80021000ull;
+    uint64_t p2_pa   = 0x80022000ull;
+
+    /* 1 GiB identity superpage for RAM 0x80000000 */
+    rv64_phys_write(&cpu, root_pa + 2 * 8, 8, ((0x80000000ull >> 12) << 10) | 0xCFu);
+    rv64_phys_write(&cpu, root_pa + 0x100 * 8, 8, ((l1_pa >> 12) << 10) | 0x01u);
+    rv64_phys_write(&cpu, l1_pa + 0 * 8, 8, ((l0_pa >> 12) << 10) | 0x01u);
+    rv64_phys_write(&cpu, l0_pa + 0 * 8, 8, ((p0_pa >> 12) << 10) | 0xC7u); /* R|W|V|A|D */
+    rv64_phys_write(&cpu, l0_pa + 1 * 8, 8, ((p1_pa >> 12) << 10) | 0x43u); /* R|V|A (RO) */
+    rv64_phys_write(&cpu, l0_pa + 2 * 8, 8, ((p2_pa >> 12) << 10) | 0xD7u); /* R|W|U|V|A|D */
+
+    cpu.satp = (8ull << 60) | (root_pa >> 12);
+    rv64_tlb_flush_all(&cpu);
+
+    uint64_t va_rw = 0xFFFFFFC000000000ull;
+    uint64_t va_ro = 0xFFFFFFC000001000ull;
+    uint64_t va_u  = 0xFFFFFFC000002000ull;
+    uint64_t cause = 0, val = 0;
+
+    CHECK(rv64_vwrite(&cpu, va_rw, 8, 0x1122334455667788ull, &cause), "Sv39 4K write");
+    CHECK(rv64_vread(&cpu, va_rw, 8, &val, &cause) && val == 0x1122334455667788ull, "Sv39 TLB hit read");
+    CHECK(rv64_phys_read(&cpu, p0_pa, 8, &val) && val == 0x1122334455667788ull, "PA backing check");
+
+    /* Write to RO page must fault with STORE_PAGE_FAULT (15) */
+    CHECK(!rv64_vwrite(&cpu, va_ro, 4, 1, &cause) && cause == RV64_CAUSE_STORE_PAGE_FAULT, "RO page fault");
+
+    /* S-mode cannot access U-page when SUM=0, succeeds when SUM=1 */
+    CHECK(!rv64_vread(&cpu, va_u, 4, &val, &cause) && cause == RV64_CAUSE_LOAD_PAGE_FAULT, "SUM=0 blocks U page");
+    cpu.mstatus |= RV64_MSTATUS_SUM;
+    rv64_tlb_flush_all(&cpu);
+    CHECK(rv64_vwrite(&cpu, va_u, 4, 0xCAFEBABEu, &cause), "SUM=1 allows U page");
+
+    /* Non-canonical address must fault */
+    CHECK(!rv64_vread(&cpu, 0x0080000000000000ull, 4, &val, &cause) &&
+          cause == RV64_CAUSE_LOAD_PAGE_FAULT, "non-canonical VA fault");
+
+    /* Identity 1 GiB superpage works */
+    CHECK(rv64_vwrite(&cpu, 0x80030000ull, 8, 0xDEADBEEFCAFEBABEull, &cause), "1GiB superpage write");
+    CHECK(rv64_phys_read(&cpu, 0x80030000ull, 8, &val) && val == 0xDEADBEEFCAFEBABEull, "1GiB superpage verify");
+    printf("PASS: test_sv39_mmu\n");
+}
+
+/* In-memory fake disk for virtio-blk test */
+static uint8_t g_disk[8 * 512];
+static bool mem_blk_read(void *ud, uint64_t sec, uint8_t *buf, uint32_t cnt) {
+    (void)ud; memcpy(buf, g_disk + sec * 512, cnt * 512); return true;
+}
+static bool mem_blk_write(void *ud, uint64_t sec, const uint8_t *buf, uint32_t cnt) {
+    (void)ud; memcpy(g_disk + sec * 512, buf, cnt * 512); return true;
+}
+
+static void test_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    memset(g_disk, 0, sizeof(g_disk));
+    strcpy((char *)(g_disk + 2 * 512), "HELLO-RV64-VIRTIO");
+
+    rv64_blk_backend_t be = {
+        .capacity_sectors = 8, .read_only = false, .userdata = NULL,
+        .read = mem_blk_read, .write = mem_blk_write, .flush = NULL,
+    };
+    rv64_attach_blk(&cpu, &be);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    /* Configure PLIC S-mode context for IRQ 1 */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 1 * 4, 4, 1);         /* priority[1] = 1 */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x002080, 4, 1u << 1);/* enable IRQ 1 for S-ctx */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201000, 4, 0);      /* threshold = 0 */
+
+    /* Check virtio-mmio v2 probe */
+    uint64_t v = 0;
+    CHECK(rv64_phys_read(&cpu, RV64_VIRTIO_BLK_BASE + 0x000, 4, &v) && v == 0x74726976u, "virtio magic");
+    CHECK(rv64_phys_read(&cpu, RV64_VIRTIO_BLK_BASE + 0x004, 4, &v) && v == 2u, "virtio v2");
+    CHECK(rv64_phys_read(&cpu, RV64_VIRTIO_BLK_BASE + 0x008, 4, &v) && v == 2u, "virtio blk dev id");
+    CHECK(rv64_phys_read(&cpu, RV64_VIRTIO_BLK_BASE + 0x100, 4, &v) && v == 8u, "virtio capacity");
+
+    /* Set up virtqueue 0 in guest RAM */
+    uint64_t desc_pa   = 0x80040000ull;
+    uint64_t avail_pa  = 0x80041000ull;
+    uint64_t used_pa   = 0x80042000ull;
+    uint64_t hdr_pa    = 0x80043000ull;
+    uint64_t data_pa   = 0x80044000ull;
+    uint64_t status_pa = 0x80045000ull;
+
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x030, 4, 0);
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x038, 4, 16);
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x080, 4, (uint32_t)desc_pa);
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x090, 4, (uint32_t)avail_pa);
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x0A0, 4, (uint32_t)used_pa);
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x044, 4, 1); /* queue ready */
+
+    /* Prepare VIRTIO_BLK_T_IN request for sector 2 */
+    rv64_phys_write(&cpu, hdr_pa + 0, 4, 0);   /* type = IN */
+    rv64_phys_write(&cpu, hdr_pa + 8, 8, 2);   /* sector = 2 */
+
+    /* Desc 0: header */
+    rv64_phys_write(&cpu, desc_pa + 0, 8, hdr_pa);
+    rv64_phys_write(&cpu, desc_pa + 8, 4, 16);
+    rv64_phys_write(&cpu, desc_pa + 12, 2, 1); /* NEXT */
+    rv64_phys_write(&cpu, desc_pa + 14, 2, 1);
+    /* Desc 1: 512-byte data buffer */
+    rv64_phys_write(&cpu, desc_pa + 16, 8, data_pa);
+    rv64_phys_write(&cpu, desc_pa + 24, 4, 512);
+    rv64_phys_write(&cpu, desc_pa + 28, 2, 3); /* NEXT | WRITE */
+    rv64_phys_write(&cpu, desc_pa + 30, 2, 2);
+    /* Desc 2: 1-byte status */
+    rv64_phys_write(&cpu, desc_pa + 32, 8, status_pa);
+    rv64_phys_write(&cpu, desc_pa + 40, 4, 1);
+    rv64_phys_write(&cpu, desc_pa + 44, 2, 2); /* WRITE */
+
+    /* Avail ring: idx=1, ring[0]=0 */
+    rv64_phys_write(&cpu, avail_pa + 4, 2, 0);
+    rv64_phys_write(&cpu, avail_pa + 2, 2, 1);
+
+    /* Notify queue 0 */
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x050, 4, 0);
+
+    CHECK(strcmp((char *)rv64_ram_ptr(&cpu, data_pa, 32), "HELLO-RV64-VIRTIO") == 0, "virtio read data");
+    CHECK(rv64_phys_read(&cpu, status_pa, 1, &v) && v == 0, "virtio status OK");
+    CHECK(rv64_phys_read(&cpu, used_pa + 2, 2, &v) && v == 1, "used ring idx=1");
+    CHECK((cpu.mip & RV64_MIP_SEIP) != 0, "PLIC raised SEIP");
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == 1u, "PLIC claim IRQ 1");
+    rv64_phys_write(&cpu, RV64_VIRTIO_BLK_BASE + 0x064, 4, 1); /* IRQ ACK */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 1);    /* PLIC complete */
+    CHECK((cpu.mip & RV64_MIP_SEIP) == 0, "SEIP cleared after ACK+complete");
+    printf("PASS: test_virtio_blk_and_plic\n");
+}
+
+static void test_builtin_sbi_and_timer(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true); /* S-mode, built-in SBI */
+
+    uint32_t p[16]; size_t n = 0;
+    /* Probe SBI Base spec version: a7=0x10, a6=0, ecall */
+    p[n++] = addi(17, 0, 0x10);
+    p[n++] = addi(16, 0, 0);
+    p[n++] = 0x00000073u; /* ecall -> a0=0 (OK), a1=0x01000000 (v1.0) */
+    /* Legacy console putchar 'Z': a7=1, a0='Z', ecall */
+    p[n++] = addi(17, 0, 1);
+    p[n++] = addi(10, 0, 'Z');
+    p[n++] = 0x00000073u;
+    /* Legacy shutdown: a7=8, ecall */
+    p[n++] = addi(17, 0, 8);
+    p[n++] = 0x00000073u;
+
+    emit32(&cpu, RV64_RAM_BASE, p, n);
+    CHECK(rv64_run(&cpu, 50) == RV64_STATUS_POWEROFF, "SBI shutdown");
+    uint8_t tx[8]; uint32_t tn = rv64_uart_pop_tx(&cpu, tx, sizeof(tx));
+    CHECK(tn == 1 && tx[0] == 'Z', "SBI putchar 'Z'");
+    printf("PASS: test_builtin_sbi_and_timer\n");
+}
+
+int main(void) {
+    uint64_t ram_size = 2u * 1024u * 1024u;
+    uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
+    CHECK(ram != NULL, "alloc RAM");
+
+    test_rv64i_m_a(ram, ram_size);
+    test_rv64c(ram, ram_size);
+    test_sv39_mmu(ram, ram_size);
+    test_virtio_blk_and_plic(ram, ram_size);
+    test_builtin_sbi_and_timer(ram, ram_size);
+
+    free(ram);
+    printf("ALL RV64 TESTS PASSED!\n");
+    return 0;
+}

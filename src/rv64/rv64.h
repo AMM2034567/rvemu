@@ -1,0 +1,321 @@
+#ifndef RV64_H
+#define RV64_H
+
+#include <stdbool.h>
+#include <stddef.h>
+#include <stdint.h>
+
+#ifdef __cplusplus
+extern "C" {
+#endif
+
+/* Standard QEMU virt-compatible physical memory map */
+#define RV64_SYSCON_BASE     0x00100000ull
+#define RV64_SYSCON_SIZE     0x00001000ull
+#define RV64_CLINT_BASE      0x02000000ull
+#define RV64_CLINT_SIZE      0x00010000ull
+#define RV64_PLIC_BASE       0x0C000000ull
+#define RV64_PLIC_SIZE       0x00400000ull
+#define RV64_UART_BASE       0x10000000ull
+#define RV64_UART_SIZE       0x00000100ull
+#define RV64_VIRTIO_BLK_BASE 0x10001000ull
+#define RV64_VIRTIO_BLK_SIZE 0x00001000ull
+#define RV64_RAM_BASE        0x80000000ull
+
+/* PLIC interrupt source IDs */
+#define RV64_IRQ_VIRTIO_BLK  1u
+#define RV64_IRQ_UART        10u
+#define RV64_PLIC_NUM_IRQS   32u
+
+/* Syscon magic values */
+#define RV64_SYSCON_POWEROFF 0x5555u
+#define RV64_SYSCON_REBOOT   0x7777u
+
+/* UART FIFO capacities (powers of two) */
+#define RV64_UART_RX_CAP     1024u
+#define RV64_UART_TX_CAP     4096u
+
+/* Direct-mapped software TLB size (power of two) */
+#define RV64_TLB_SIZE        256u
+#define RV64_TLB_MASK        (RV64_TLB_SIZE - 1u)
+
+/* Execution statuses */
+typedef enum {
+    RV64_STATUS_OK = 0,
+    RV64_STATUS_WFI = 1,
+    RV64_STATUS_POWEROFF = 2,
+    RV64_STATUS_REBOOT = 3,
+    RV64_STATUS_FAULT = 4
+} rv64_status_t;
+
+/* Privilege levels */
+enum {
+    RV64_PRIV_U = 0,
+    RV64_PRIV_S = 1,
+    RV64_PRIV_M = 3
+};
+
+/* mstatus / sstatus bit definitions (RV64) */
+#define RV64_MSTATUS_SIE      (1ull << 1)
+#define RV64_MSTATUS_MIE      (1ull << 3)
+#define RV64_MSTATUS_SPIE     (1ull << 5)
+#define RV64_MSTATUS_MPIE     (1ull << 7)
+#define RV64_MSTATUS_SPP      (1ull << 8)
+#define RV64_MSTATUS_MPP_SHFT 11
+#define RV64_MSTATUS_MPP_MASK (3ull << 11)
+#define RV64_MSTATUS_MPRV     (1ull << 17)
+#define RV64_MSTATUS_SUM      (1ull << 18)
+#define RV64_MSTATUS_MXR      (1ull << 19)
+#define RV64_MSTATUS_UXL_MASK (3ull << 32)
+#define RV64_MSTATUS_SXL_MASK (3ull << 34)
+#define RV64_SSTATUS_MASK     (RV64_MSTATUS_SIE | RV64_MSTATUS_SPIE | RV64_MSTATUS_SPP | \
+                               RV64_MSTATUS_SUM | RV64_MSTATUS_MXR | RV64_MSTATUS_UXL_MASK)
+
+/* mip / mie / sip / sie bit masks */
+#define RV64_MIP_SSIP         (1ull << 1)
+#define RV64_MIP_MSIP         (1ull << 3)
+#define RV64_MIP_STIP         (1ull << 5)
+#define RV64_MIP_MTIP         (1ull << 7)
+#define RV64_MIP_SEIP         (1ull << 9)
+#define RV64_MIP_MEIP         (1ull << 11)
+
+/* Exception causes */
+#define RV64_CAUSE_INSTR_MISALIGNED 0u
+#define RV64_CAUSE_INSTR_ACCESS     1u
+#define RV64_CAUSE_ILLEGAL_INSTR    2u
+#define RV64_CAUSE_BREAKPOINT       3u
+#define RV64_CAUSE_LOAD_MISALIGNED  4u
+#define RV64_CAUSE_LOAD_ACCESS      5u
+#define RV64_CAUSE_STORE_MISALIGNED 6u
+#define RV64_CAUSE_STORE_ACCESS     7u
+#define RV64_CAUSE_ECALL_U          8u
+#define RV64_CAUSE_ECALL_S          9u
+#define RV64_CAUSE_ECALL_M          11u
+#define RV64_CAUSE_INSTR_PAGE_FAULT 12u
+#define RV64_CAUSE_LOAD_PAGE_FAULT  13u
+#define RV64_CAUSE_STORE_PAGE_FAULT 15u
+
+#define RV64_CAUSE_IRQ_BIT          (1ull << 63)
+#define RV64_CAUSE_SSI              1u
+#define RV64_CAUSE_MSI              3u
+#define RV64_CAUSE_STI              5u
+#define RV64_CAUSE_MTI              7u
+#define RV64_CAUSE_SEI              9u
+#define RV64_CAUSE_MEI              11u
+
+/* Memory access types for Sv39 translation */
+typedef enum {
+    RV64_ACC_FETCH = 0,
+    RV64_ACC_LOAD  = 1,
+    RV64_ACC_STORE = 2
+} rv64_access_t;
+
+/* Host UART TX callback */
+typedef void (*rv64_uart_tx_cb)(void *userdata, uint8_t ch);
+
+/* Pluggable virtio-blk sector backend */
+typedef struct rv64_blk_backend {
+    uint64_t capacity_sectors; /* 512-byte sectors */
+    bool read_only;
+    void *userdata;
+    bool (*read)(void *ud, uint64_t sector, uint8_t *buf, uint32_t count);
+    bool (*write)(void *ud, uint64_t sector, const uint8_t *buf, uint32_t count);
+    bool (*flush)(void *ud);
+} rv64_blk_backend_t;
+
+/* Software TLB entry for fast RAM translations */
+typedef struct {
+    uint64_t vpn;      /* Virtual page number (va >> 12); ~0ULL = invalid */
+    uint64_t paddr;    /* Physical page base address (pa & ~0xFFFULL) */
+    uint8_t *host_ptr; /* Direct pointer into cpu->ram for this 4 KiB page */
+} rv64_tlb_entry_t;
+
+/* SiFive PLIC state (2 contexts: 0=M-mode, 1=S-mode) */
+typedef struct {
+    uint32_t priority[RV64_PLIC_NUM_IRQS];
+    uint32_t pending;     /* Live IRQ line state */
+    uint32_t claimed;     /* In-service claimed IRQs */
+    uint32_t enable[2];   /* Per-context enable bitmask */
+    uint32_t threshold[2];
+} rv64_plic_t;
+
+/* 8250/16550 UART state */
+typedef struct {
+    uint8_t ier;
+    uint8_t lcr;
+    uint8_t mcr;
+    uint8_t scr;
+    uint8_t dll;
+    uint8_t dlm;
+    uint8_t fcr;
+    bool thre_irq_pending;
+
+    uint8_t rx_buf[RV64_UART_RX_CAP];
+    uint32_t rx_head;
+    uint32_t rx_tail;
+
+    uint8_t tx_buf[RV64_UART_TX_CAP];
+    uint32_t tx_head;
+    uint32_t tx_tail;
+
+    rv64_uart_tx_cb tx_cb;
+    void *tx_userdata;
+} rv64_uart_t;
+
+/* Virtio-MMIO v2 block device state */
+typedef struct {
+    bool attached;
+    rv64_blk_backend_t backend;
+
+    uint32_t device_features_sel;
+    uint32_t driver_features[2];
+    uint32_t driver_features_sel;
+    uint32_t queue_sel;
+    uint32_t queue_num;
+    uint32_t queue_ready;
+    uint32_t interrupt_status;
+    uint32_t status;
+    uint32_t config_gen;
+
+    uint64_t queue_desc;
+    uint64_t queue_driver;
+    uint64_t queue_device;
+    uint16_t last_avail_idx;
+} rv64_virtio_blk_t;
+
+/* Main RV64IMAC CPU + machine state */
+typedef struct rv64_state {
+    uint64_t regs[32];
+    uint64_t pc;
+    uint32_t priv;
+
+    /* Machine CSRs */
+    uint64_t mstatus;
+    uint64_t medeleg;
+    uint64_t mideleg;
+    uint64_t mie;
+    uint64_t mtvec;
+    uint64_t mcounteren;
+    uint64_t mscratch;
+    uint64_t mepc;
+    uint64_t mcause;
+    uint64_t mtval;
+    uint64_t mip;
+    uint64_t menvcfg;
+    uint64_t pmpcfg[4];
+    uint64_t pmpaddr[16];
+
+    /* Supervisor CSRs */
+    uint64_t stvec;
+    uint64_t scounteren;
+    uint64_t sscratch;
+    uint64_t sepc;
+    uint64_t scause;
+    uint64_t stval;
+    uint64_t senvcfg;
+    uint64_t satp;
+
+    /* Counters & CLINT */
+    uint64_t cycle;
+    uint64_t instret;
+    uint64_t mtime;
+    uint64_t mtimecmp;
+    uint32_t msip;
+    bool timer_enabled;
+
+    /* Built-in SBI mode (intercepts S-mode ECALL directly when true) */
+    bool use_builtin_sbi;
+    uint64_t sbi_mtimecmp;
+    bool sbi_timer_enabled;
+
+    /* LR/SC reservation */
+    uint64_t reservation_addr;
+    bool reservation_valid;
+
+    bool wfi;
+
+    /* Backing RAM */
+    uint8_t *ram;
+    uint64_t ram_size;
+    uint64_t ram_base;
+
+    /* Software TLBs */
+    rv64_tlb_entry_t i_tlb[RV64_TLB_SIZE];
+    rv64_tlb_entry_t r_tlb[RV64_TLB_SIZE];
+    rv64_tlb_entry_t w_tlb[RV64_TLB_SIZE];
+
+    /* Peripherals */
+    rv64_plic_t plic;
+    rv64_uart_t uart;
+    rv64_virtio_blk_t blk;
+
+    /* Status / fault reporting */
+    rv64_status_t status;
+    uint64_t fault_pc;
+    uint64_t fault_cause;
+    uint64_t fault_tval;
+} rv64_state_t;
+
+/* Freestanding memory helpers */
+static inline void rv64_memzero(void *dst, size_t n) {
+    uint8_t *p = (uint8_t *)dst;
+    for (size_t i = 0; i < n; ++i) p[i] = 0;
+}
+
+static inline void rv64_memcpy(void *dst, const void *src, size_t n) {
+    uint8_t *d = (uint8_t *)dst;
+    const uint8_t *s = (const uint8_t *)src;
+    for (size_t i = 0; i < n; ++i) d[i] = s[i];
+}
+
+/* Public emulator API */
+void rv64_init(rv64_state_t *cpu, uint8_t *ram, uint64_t ram_size, uint64_t ram_base);
+void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool use_builtin_sbi);
+void rv64_set_uart_tx_callback(rv64_state_t *cpu, rv64_uart_tx_cb cb, void *userdata);
+void rv64_attach_blk(rv64_state_t *cpu, const rv64_blk_backend_t *backend);
+bool rv64_uart_push_rx(rv64_state_t *cpu, uint8_t ch);
+uint32_t rv64_uart_pop_tx(rv64_state_t *cpu, uint8_t *out, uint32_t max_len);
+void rv64_advance_timer(rv64_state_t *cpu, uint64_t elapsed_ticks);
+bool rv64_load_bytes(rv64_state_t *cpu, uint64_t addr, const uint8_t *data, uint64_t len);
+rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions);
+
+/* Internal MMU / TLB interface */
+void rv64_tlb_flush_all(rv64_state_t *cpu);
+void rv64_tlb_flush_vaddr(rv64_state_t *cpu, uint64_t vaddr);
+bool rv64_translate(rv64_state_t *cpu, uint64_t vaddr, rv64_access_t acc,
+                    uint64_t *paddr_out, uint64_t *cause_out);
+bool rv64_vread(rv64_state_t *cpu, uint64_t vaddr, uint32_t size, uint64_t *out, uint64_t *cause_out);
+bool rv64_vwrite(rv64_state_t *cpu, uint64_t vaddr, uint32_t size, uint64_t val, uint64_t *cause_out);
+bool rv64_vfetch16(rv64_state_t *cpu, uint64_t vaddr, uint16_t *out, uint64_t *cause_out);
+
+/* Internal physical bus interface */
+bool rv64_phys_read(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t *out);
+bool rv64_phys_write(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t val);
+uint8_t *rv64_ram_ptr(rv64_state_t *cpu, uint64_t paddr, uint64_t len);
+
+/* Internal PLIC interface */
+void rv64_plic_reset(rv64_state_t *cpu);
+void rv64_plic_set_irq(rv64_state_t *cpu, uint32_t irq, bool level);
+void rv64_plic_update(rv64_state_t *cpu);
+uint32_t rv64_plic_read(rv64_state_t *cpu, uint32_t offset);
+void rv64_plic_write(rv64_state_t *cpu, uint32_t offset, uint32_t val);
+
+/* Internal UART interface */
+void rv64_uart_reset(rv64_state_t *cpu);
+void rv64_uart_update_irq(rv64_state_t *cpu);
+uint32_t rv64_uart_read(rv64_state_t *cpu, uint32_t offset);
+void rv64_uart_write(rv64_state_t *cpu, uint32_t offset, uint8_t val);
+
+/* Internal Virtio-MMIO v2 blk interface */
+void rv64_virtio_blk_reset(rv64_state_t *cpu);
+uint32_t rv64_virtio_blk_read(rv64_state_t *cpu, uint32_t offset, uint32_t size);
+void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, uint32_t val);
+
+/* Internal built-in SBI handler */
+void rv64_sbi_handle_ecall(rv64_state_t *cpu);
+
+#ifdef __cplusplus
+}
+#endif
+
+#endif /* RV64_H */

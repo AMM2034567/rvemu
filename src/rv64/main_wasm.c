@@ -1,0 +1,135 @@
+#include "rv64.h"
+
+extern unsigned char __heap_base;
+
+#define WASM_EXPORT(name) __attribute__((export_name(name)))
+#define WASM_IMPORT(mod, name) __attribute__((import_module(mod), import_name(name)))
+#define WASM_PAGE_SIZE 65536u
+
+/* JS host callbacks backing virtio-blk (in-memory Uint8Array + CoW sector overlay) */
+WASM_IMPORT("env", "host_blk_read")
+extern int host_blk_read(uint32_t sector_lo, uint32_t sector_hi, uint32_t dst_ptr, uint32_t count);
+
+WASM_IMPORT("env", "host_blk_write")
+extern int host_blk_write(uint32_t sector_lo, uint32_t sector_hi, uint32_t src_ptr, uint32_t count);
+
+static rv64_state_t g_cpu;
+static uint8_t *g_ram = 0;
+static uint64_t g_ram_size = 0;
+static uint8_t g_tx_scratch[RV64_UART_TX_CAP];
+
+static uint32_t align_up(uint32_t val, uint32_t align) {
+    return (val + align - 1u) & ~(align - 1u);
+}
+
+static bool wasm_blk_read(void *ud, uint64_t sector, uint8_t *buf, uint32_t count) {
+    (void)ud;
+    return host_blk_read((uint32_t)sector, (uint32_t)(sector >> 32),
+                         (uint32_t)(uintptr_t)buf, count) != 0;
+}
+
+static bool wasm_blk_write(void *ud, uint64_t sector, const uint8_t *buf, uint32_t count) {
+    (void)ud;
+    return host_blk_write((uint32_t)sector, (uint32_t)(sector >> 32),
+                          (uint32_t)(uintptr_t)buf, count) != 0;
+}
+
+static bool wasm_blk_flush(void *ud) {
+    (void)ud;
+    return true;
+}
+
+WASM_EXPORT("emu_init")
+int emu_init(uint32_t ram_size_bytes) {
+    if (ram_size_bytes < 1024u * 1024u) return 0;
+
+    uint32_t ram_offset = align_up((uint32_t)(uintptr_t)&__heap_base, 16u);
+    uint64_t needed_bytes = (uint64_t)ram_offset + (uint64_t)ram_size_bytes;
+    uint64_t needed_pages = (needed_bytes + WASM_PAGE_SIZE - 1u) / WASM_PAGE_SIZE;
+
+    size_t cur_pages = __builtin_wasm_memory_size(0);
+    if (needed_pages > cur_pages) {
+        size_t grow = (size_t)(needed_pages - cur_pages);
+        if (__builtin_wasm_memory_grow(0, grow) == (size_t)-1) return 0;
+    }
+
+    g_ram = (uint8_t *)(uintptr_t)ram_offset;
+    g_ram_size = (uint64_t)ram_size_bytes;
+    rv64_memzero(g_ram, (size_t)g_ram_size);
+    rv64_init(&g_cpu, g_ram, g_ram_size, RV64_RAM_BASE);
+    return 1;
+}
+
+WASM_EXPORT("emu_disk_attach")
+void emu_disk_attach(uint32_t sectors_lo, uint32_t sectors_hi, int read_only) {
+    uint64_t sectors = (uint64_t)sectors_lo | ((uint64_t)sectors_hi << 32);
+    if (sectors == 0) {
+        rv64_attach_blk(&g_cpu, NULL);
+        return;
+    }
+    rv64_blk_backend_t be = {
+        .capacity_sectors = sectors,
+        .read_only = read_only != 0,
+        .userdata = NULL,
+        .read = wasm_blk_read,
+        .write = wasm_blk_write,
+        .flush = wasm_blk_flush,
+    };
+    rv64_attach_blk(&g_cpu, &be);
+}
+
+WASM_EXPORT("emu_ram_ptr")
+uint32_t emu_ram_ptr(void) { return (uint32_t)(uintptr_t)g_ram; }
+
+WASM_EXPORT("emu_ram_size")
+uint32_t emu_ram_size(void) { return (uint32_t)g_ram_size; }
+
+WASM_EXPORT("emu_reset")
+void emu_reset(uint32_t start_pc_lo, uint32_t start_pc_hi,
+               uint32_t dtb_lo, uint32_t dtb_hi, int use_builtin_sbi) {
+    uint64_t start_pc = (uint64_t)start_pc_lo | ((uint64_t)start_pc_hi << 32);
+    uint64_t dtb_addr = (uint64_t)dtb_lo | ((uint64_t)dtb_hi << 32);
+    rv64_reset(&g_cpu, start_pc, dtb_addr, use_builtin_sbi != 0);
+}
+
+WASM_EXPORT("emu_uart_push")
+int emu_uart_push(uint32_t ch) {
+    return rv64_uart_push_rx(&g_cpu, (uint8_t)(ch & 0xFFu)) ? 1 : 0;
+}
+
+WASM_EXPORT("emu_tx_ptr")
+uint32_t emu_tx_ptr(void) { return (uint32_t)(uintptr_t)g_tx_scratch; }
+
+WASM_EXPORT("emu_uart_drain_tx")
+uint32_t emu_uart_drain_tx(uint32_t max_len) {
+    if (max_len > RV64_UART_TX_CAP) max_len = RV64_UART_TX_CAP;
+    return rv64_uart_pop_tx(&g_cpu, g_tx_scratch, max_len);
+}
+
+WASM_EXPORT("emu_advance_timer")
+void emu_advance_timer(uint32_t elapsed_ticks) {
+    rv64_advance_timer(&g_cpu, (uint64_t)elapsed_ticks);
+}
+
+WASM_EXPORT("emu_run")
+int emu_run(uint32_t max_instructions) {
+    return (int)rv64_run(&g_cpu, max_instructions);
+}
+
+WASM_EXPORT("emu_get_pc")
+uint32_t emu_get_pc(void) { return (uint32_t)(g_cpu.pc & 0xFFFFFFFFull); }
+
+WASM_EXPORT("emu_get_pc_hi")
+uint32_t emu_get_pc_hi(void) { return (uint32_t)(g_cpu.pc >> 32); }
+
+WASM_EXPORT("emu_get_instret_lo")
+uint32_t emu_get_instret_lo(void) { return (uint32_t)(g_cpu.instret & 0xFFFFFFFFull); }
+
+WASM_EXPORT("emu_get_instret_hi")
+uint32_t emu_get_instret_hi(void) { return (uint32_t)(g_cpu.instret >> 32); }
+
+WASM_EXPORT("emu_get_fault_cause")
+uint32_t emu_get_fault_cause(void) { return (uint32_t)(g_cpu.fault_cause & 0xFFFFFFFFull); }
+
+WASM_EXPORT("emu_get_fault_tval")
+uint32_t emu_get_fault_tval(void) { return (uint32_t)(g_cpu.fault_tval & 0xFFFFFFFFull); }

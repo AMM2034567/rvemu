@@ -1,0 +1,10 @@
+build/
+images/
+*.obj
+*.o
+*.exe
+*.elf
+*.pdb
+*.ilk
+.DS_Store
+Thumbs.db

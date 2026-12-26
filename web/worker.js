@@ -1,0 +1,464 @@
+/* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64IMAC + Sv39 + virtio-blk). */
+
+const RV32_RAM_BASE = 0x80000000;
+const RV64_RAM_BASE = 0x80000000;
+const RV64_KERNEL_OFFSET = 0x200000;
+const SECTOR_SIZE = 512;
+
+const STATUS_OK = 0;
+const STATUS_WFI = 1;
+const STATUS_POWEROFF = 2;
+const STATUS_REBOOT = 3;
+const STATUS_FAULT = 4;
+
+let arch = "rv32"; // "rv32" | "rv64"
+let wasm32 = null;
+let wasm64 = null;
+let wasm = null;
+
+let running = false;
+let loopTimer = null;
+let lastTimeMs = 0;
+let lastStatsMs = 0;
+let lastInstret = 0;
+
+let savedImage = null;
+let savedDtb = null;
+let savedBios = null;
+let savedRamMb = 64;
+
+/* In-memory Uint8Array + Copy-on-Write 512-byte sector overlay backed by IndexedDB */
+let baseDisk = null;
+let diskKey = null;
+let cowSectors = new Map();
+let pendingFlush = new Set();
+let flushTimer = null;
+let idbPromise = null;
+let persistState = "off"; // "off" | "saving" | "saved" | "error"
+
+const IDB_NAME = "rvemu-cow-v1";
+const IDB_STORE = "sectors";
+
+function openCowDb() {
+  if (idbPromise) return idbPromise;
+  idbPromise = new Promise((resolve, reject) => {
+    if (typeof indexedDB === "undefined") {
+      reject(new Error("IndexedDB unavailable"));
+      return;
+    }
+    const req = indexedDB.open(IDB_NAME, 1);
+    req.onupgradeneeded = () => {
+      const db = req.result;
+      if (!db.objectStoreNames.contains(IDB_STORE)) {
+        db.createObjectStore(IDB_STORE, { keyPath: ["disk", "sector"] });
+      }
+    };
+    req.onsuccess = () => resolve(req.result);
+    req.onerror = () => reject(req.error || new Error("IndexedDB open failed"));
+  });
+  return idbPromise;
+}
+
+function computeDiskKey(name, bytes) {
+  let h = 0x811c9dc5 >>> 0;
+  const mix = (start, len) => {
+    const end = Math.min(bytes.byteLength, start + len);
+    for (let i = start; i < end; i++) {
+      h ^= bytes[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+  };
+  mix(0, 4096);
+  if (bytes.byteLength > 4096) {
+    mix(bytes.byteLength - 4096, 4096);
+  }
+  return `${name || "disk"}:${bytes.byteLength}:${h.toString(16).padStart(8, "0")}`;
+}
+
+async function loadCowFromDb(key) {
+  cowSectors.clear();
+  pendingFlush.clear();
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  if (!key) {
+    persistState = "off";
+    return;
+  }
+  try {
+    const db = await openCowDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const store = tx.objectStore(IDB_STORE);
+      const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
+      const req = store.openCursor(range);
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (cur) {
+          const rec = cur.value;
+          cowSectors.set(rec.sector, new Uint8Array(rec.data));
+          cur.continue();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    persistState = "saved";
+  } catch (err) {
+    persistState = "error";
+    self.postMessage({ type: "tx", text: `\x1b[33m[cow] IndexedDB unavailable (${err.message}); using memory only\x1b[0m\r\n` });
+  }
+}
+
+async function flushCowToDb() {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  if (!diskKey || pendingFlush.size === 0 || persistState === "error") return;
+
+  const batch = Array.from(pendingFlush);
+  pendingFlush.clear();
+  persistState = "saving";
+  const key = diskKey;
+
+  try {
+    const db = await openCowDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      for (const sec of batch) {
+        const data = cowSectors.get(sec);
+        if (data) {
+          store.put({ disk: key, sector: sec, data: data.slice(0) });
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    persistState = pendingFlush.size > 0 ? "saving" : "saved";
+  } catch {
+    persistState = "error";
+  }
+  sendStats(running ? "running" : "halted");
+}
+
+function scheduleCowFlush() {
+  if (!diskKey || persistState === "error") return;
+  persistState = "saving";
+  if (flushTimer) return;
+  flushTimer = setTimeout(() => { flushCowToDb(); }, 120);
+}
+
+async function clearCowOverlay() {
+  if (flushTimer) { clearTimeout(flushTimer); flushTimer = null; }
+  pendingFlush.clear();
+  cowSectors.clear();
+  if (diskKey && persistState !== "error") {
+    const key = diskKey;
+    try {
+      const db = await openCowDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
+        tx.objectStore(IDB_STORE).delete(range);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      persistState = "saved";
+    } catch {
+      persistState = "error";
+    }
+  }
+  sendStats(running ? "running" : "halted");
+}
+
+const decoder = new TextDecoder("utf-8", { fatal: false });
+
+function hostBlkRead(secLo, secHi, dstPtr, count) {
+  if (!baseDisk || !wasm64) return 0;
+  const startSector = secHi * 4294967296 + (secLo >>> 0);
+  const mem = new Uint8Array(wasm64.memory.buffer, dstPtr, count * SECTOR_SIZE);
+  for (let i = 0; i < count; i++) {
+    const s = startSector + i;
+    const dirty = cowSectors.get(s);
+    if (dirty) {
+      mem.set(dirty, i * SECTOR_SIZE);
+    } else {
+      const off = s * SECTOR_SIZE;
+      if (off + SECTOR_SIZE > baseDisk.byteLength) return 0;
+      mem.set(baseDisk.subarray(off, off + SECTOR_SIZE), i * SECTOR_SIZE);
+    }
+  }
+  return 1;
+}
+
+function hostBlkWrite(secLo, secHi, srcPtr, count) {
+  if (!baseDisk || !wasm64) return 0;
+  const startSector = secHi * 4294967296 + (secLo >>> 0);
+  const mem = new Uint8Array(wasm64.memory.buffer, srcPtr, count * SECTOR_SIZE);
+  for (let i = 0; i < count; i++) {
+    const s = startSector + i;
+    if ((s + 1) * SECTOR_SIZE > baseDisk.byteLength) return 0;
+    let copy = cowSectors.get(s);
+    if (!copy) {
+      copy = new Uint8Array(SECTOR_SIZE);
+      cowSectors.set(s, copy);
+    }
+    copy.set(mem.subarray(i * SECTOR_SIZE, (i + 1) * SECTOR_SIZE));
+    pendingFlush.add(s);
+  }
+  scheduleCowFlush();
+  return 1;
+}
+
+async function ensureWasm(targetArch) {
+  if (targetArch === "rv64") {
+    if (!wasm64) {
+      const resp = await fetch("rv64emu.wasm");
+      if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
+      const bytes = await resp.arrayBuffer();
+      const { instance } = await WebAssembly.instantiate(bytes, {
+        env: { host_blk_read: hostBlkRead, host_blk_write: hostBlkWrite },
+      });
+      wasm64 = instance.exports;
+    }
+    return wasm64;
+  }
+  if (!wasm32) {
+    const resp = await fetch("rv32emu.wasm");
+    if (!resp.ok) throw new Error(`Failed to fetch rv32emu.wasm: HTTP ${resp.status}`);
+    const bytes = await resp.arrayBuffer();
+    const { instance } = await WebAssembly.instantiate(bytes, {});
+    wasm32 = instance.exports;
+  }
+  return wasm32;
+}
+
+function getInstret() {
+  const lo = wasm.emu_get_instret_lo() >>> 0;
+  const hi = wasm.emu_get_instret_hi() >>> 0;
+  return hi * 4294967296 + lo;
+}
+
+function alignUp4k(n) {
+  return (n + 4095) & ~4095;
+}
+
+function flushTx() {
+  const count = wasm.emu_uart_drain_tx(4096);
+  if (count > 0) {
+    const ptr = wasm.emu_tx_ptr();
+    const view = new Uint8Array(wasm.memory.buffer, ptr, count);
+    const copy = new Uint8Array(count);
+    copy.set(view);
+    self.postMessage({ type: "tx", text: decoder.decode(copy, { stream: true }) });
+  }
+}
+
+function loadAndReset() {
+  const ramSize = savedRamMb * 1024 * 1024;
+  if (!wasm.emu_init(ramSize)) {
+    throw new Error(`Failed to allocate ${savedRamMb} MiB guest RAM in Wasm`);
+  }
+  const ramPtr = wasm.emu_ram_ptr();
+  const mem = new Uint8Array(wasm.memory.buffer, ramPtr, ramSize);
+
+  if (arch === "rv32") {
+    if (savedImage.byteLength > ramSize) {
+      throw new Error(`Image (${savedImage.byteLength} B) exceeds RAM (${ramSize} B)`);
+    }
+    mem.set(savedImage, 0);
+    let dtbAddr = 0;
+    if (savedDtb && savedDtb.byteLength > 0) {
+      const aligned = alignUp4k(savedDtb.byteLength);
+      if (aligned >= ramSize || savedImage.byteLength > ramSize - aligned) {
+        throw new Error("Image + DTB do not fit in configured RAM");
+      }
+      const offset = ramSize - aligned;
+      mem.set(savedDtb, offset);
+      dtbAddr = (RV32_RAM_BASE + offset) >>> 0;
+    }
+    wasm.emu_reset(RV32_RAM_BASE >>> 0, dtbAddr);
+  } else {
+    if (savedBios && savedBios.byteLength > 0) {
+      if (savedBios.byteLength > RV64_KERNEL_OFFSET) {
+        throw new Error("BIOS exceeds 2 MiB offset before kernel");
+      }
+      mem.set(savedBios, 0);
+    }
+    if (RV64_KERNEL_OFFSET + savedImage.byteLength > ramSize) {
+      throw new Error("RV64 kernel does not fit in configured RAM");
+    }
+    mem.set(savedImage, RV64_KERNEL_OFFSET);
+
+    let dtbAddr = 0;
+    if (savedDtb && savedDtb.byteLength > 0) {
+      const aligned = alignUp4k(savedDtb.byteLength);
+      const offset = ramSize - aligned;
+      if (RV64_KERNEL_OFFSET + savedImage.byteLength > offset) {
+        throw new Error("Kernel + DTB do not fit in configured RAM");
+      }
+      mem.set(savedDtb, offset);
+      dtbAddr = (RV64_RAM_BASE + offset) >>> 0;
+    }
+
+    if (baseDisk && baseDisk.byteLength >= SECTOR_SIZE) {
+      const sectors = Math.floor(baseDisk.byteLength / SECTOR_SIZE);
+      wasm.emu_disk_attach(sectors >>> 0, Math.floor(sectors / 4294967296) >>> 0, 0);
+    } else {
+      wasm.emu_disk_attach(0, 0, 0);
+    }
+
+    const startPc = (savedBios && savedBios.byteLength > 0)
+      ? RV64_RAM_BASE
+      : (RV64_RAM_BASE + RV64_KERNEL_OFFSET);
+    const useBuiltinSbi = (savedBios && savedBios.byteLength > 0) ? 0 : 1;
+    wasm.emu_reset(startPc >>> 0, 0, dtbAddr >>> 0, 0, useBuiltinSbi);
+  }
+
+  lastTimeMs = performance.now();
+  lastStatsMs = lastTimeMs;
+  lastInstret = 0;
+}
+
+function sendStats(statusLabel) {
+  const now = performance.now();
+  const dtSec = Math.max((now - lastStatsMs) / 1000, 0.001);
+  const instret = getInstret();
+  const mips = ((instret - lastInstret) / dtSec) / 1e6;
+  lastStatsMs = now;
+  lastInstret = instret;
+
+  const pcLo = wasm.emu_get_pc() >>> 0;
+  const pcHi = (arch === "rv64" && wasm.emu_get_pc_hi) ? (wasm.emu_get_pc_hi() >>> 0) : 0;
+
+  self.postMessage({
+    type: "stats",
+    arch,
+    status: statusLabel,
+    pcLo,
+    pcHi,
+    instret,
+    mips,
+    cowDirty: cowSectors.size,
+    cowPersist: persistState,
+  });
+}
+
+function tick() {
+  if (!running) return;
+
+  const now = performance.now();
+  const elapsedUs = Math.max(0, Math.floor((now - lastTimeMs) * 1000));
+  lastTimeMs = now;
+
+  // RV32 mini-rv32ima DTB = 1 MHz; RV64 QEMU virt DTB = 10 MHz
+  const timerTicks = arch === "rv64" ? elapsedUs * 10 : elapsedUs;
+  wasm.emu_advance_timer(timerTicks >>> 0);
+
+  const sliceStart = performance.now();
+  let status = STATUS_OK;
+  for (let i = 0; i < 8; i++) {
+    status = wasm.emu_run(100000);
+    flushTx();
+    if (status !== STATUS_OK) break;
+    if (performance.now() - sliceStart >= 10) break;
+  }
+
+  if (status === STATUS_POWEROFF) {
+    running = false;
+    flushCowToDb();
+    self.postMessage({ type: "tx", text: `\r\n\x1b[33m[${arch}emu] guest requested poweroff\x1b[0m\r\n` });
+    sendStats("halted");
+    return;
+  }
+
+  if (status === STATUS_REBOOT) {
+    flushCowToDb();
+    self.postMessage({ type: "tx", text: `\r\n\x1b[36m[${arch}emu] guest requested reboot\x1b[0m\r\n` });
+    loadAndReset();
+    sendStats("running");
+    loopTimer = setTimeout(tick, 0);
+    return;
+  }
+
+  if (status === STATUS_FAULT) {
+    running = false;
+    const pc = (wasm.emu_get_pc() >>> 0).toString(16).padStart(8, "0");
+    const cause = (wasm.emu_get_fault_cause() >>> 0).toString(16);
+    const tval = (wasm.emu_get_fault_tval() >>> 0).toString(16).padStart(8, "0");
+    self.postMessage({
+      type: "tx",
+      text: `\r\n\x1b[31m[${arch}emu] FAULT pc=0x${pc} cause=0x${cause} tval=0x${tval}\x1b[0m\r\n`,
+    });
+    sendStats("fault");
+    return;
+  }
+
+  if (now - lastStatsMs >= 250) {
+    sendStats(status === STATUS_WFI ? "wfi" : "running");
+  }
+
+  loopTimer = setTimeout(tick, status === STATUS_WFI ? 8 : 0);
+}
+
+self.onmessage = async (ev) => {
+  const msg = ev.data;
+  try {
+    if (msg.type === "boot") {
+      running = false;
+      if (loopTimer) clearTimeout(loopTimer);
+
+      arch = msg.arch === "rv64" ? "rv64" : "rv32";
+      wasm = await ensureWasm(arch);
+
+      savedImage = new Uint8Array(msg.image);
+      savedDtb = msg.dtb ? new Uint8Array(msg.dtb) : null;
+      savedBios = msg.bios ? new Uint8Array(msg.bios) : null;
+      savedRamMb = msg.ramMb || (arch === "rv64" ? 128 : 64);
+
+      if (msg.disk) {
+        baseDisk = new Uint8Array(msg.disk);
+        diskKey = computeDiskKey(msg.diskName, baseDisk);
+        await loadCowFromDb(diskKey);
+        if (cowSectors.size > 0) {
+          self.postMessage({
+            type: "tx",
+            text: `\x1b[32m[cow] Restored ${cowSectors.size} persisted sectors from IndexedDB\x1b[0m\r\n`,
+          });
+        }
+      } else if (msg.clearDisk) {
+        baseDisk = null;
+        diskKey = null;
+        cowSectors.clear();
+        pendingFlush.clear();
+        persistState = "off";
+      }
+
+      loadAndReset();
+      running = true;
+      sendStats("running");
+      loopTimer = setTimeout(tick, 0);
+    } else if (msg.type === "reset") {
+      if (!wasm || !savedImage) return;
+      running = false;
+      if (loopTimer) clearTimeout(loopTimer);
+      await flushCowToDb();
+      loadAndReset();
+      running = true;
+      sendStats("running");
+      loopTimer = setTimeout(tick, 0);
+    } else if (msg.type === "clear_cow") {
+      await clearCowOverlay();
+      self.postMessage({ type: "tx", text: "\r\n\x1b[33m[cow] Cleared persisted disk overlay\x1b[0m\r\n" });
+    } else if (msg.type === "rx") {
+      if (!wasm) return;
+      const bytes = msg.bytes;
+      for (let i = 0; i < bytes.length; i++) {
+        wasm.emu_uart_push(bytes[i]);
+      }
+      if (running && !loopTimer) {
+        loopTimer = setTimeout(tick, 0);
+      }
+    }
+  } catch (err) {
+    running = false;
+    self.postMessage({ type: "error", message: String(err && err.message ? err.message : err) });
+  }
+};
