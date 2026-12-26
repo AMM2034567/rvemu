@@ -406,8 +406,9 @@ function refreshCustomStatus(mode = "Ready") {
 }
 
 async function bootIsoFile(file) {
+  const prevRamMb = parseInt(ramSelect.value, 10) || 0;
   setArch("rv64");
-  const ramMb = Math.max(256, parseInt(ramSelect.value, 10) || 256);
+  const ramMb = Math.max(256, prevRamMb);
   ramSelect.value = String(ramMb);
   clearTerminal();
   writeTerminal(`Reading ISO: ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MiB)...\r\n`);
