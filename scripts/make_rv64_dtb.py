@@ -83,7 +83,7 @@ class FdtBuilder:
         return header + mem_rsv + bytes(self.struct_buf) + bytes(self.strings_buf)
 
 
-def build_rv64_virt_dtb(ram_mb: int, bootargs: str, isa: str) -> bytes:
+def build_rv64_virt_dtb(ram_mb: int, bootargs: str, isa: str, initrd_start: int = 0, initrd_end: int = 0) -> bytes:
     ram_size = ram_mb * 1024 * 1024
     # Leave 64 KiB at the top of RAM for DTB
     usable_ram = ram_size - 0x10000
@@ -98,6 +98,9 @@ def build_rv64_virt_dtb(ram_mb: int, bootargs: str, isa: str) -> bytes:
     f.begin_node("chosen")
     f.prop_str("bootargs", bootargs)
     f.prop_str("stdout-path", "/soc/serial@10000000")
+    if initrd_end > initrd_start:
+        f.prop_u32("linux,initrd-start", initrd_start >> 32, initrd_start & 0xFFFFFFFF)
+        f.prop_u32("linux,initrd-end", initrd_end >> 32, initrd_end & 0xFFFFFFFF)
     f.end_node()
 
     f.begin_node("memory@80000000")
@@ -198,13 +201,15 @@ def main() -> None:
         default="console=ttyS0 earlycon=sbi root=/dev/vda rw",
         help="Kernel command line",
     )
+    parser.add_argument("--initrd-start", type=lambda x: int(x, 0), default=0, help="Initrd start physical address")
+    parser.add_argument("--initrd-end", type=lambda x: int(x, 0), default=0, help="Initrd end physical address")
     parser.add_argument("-o", "--output", default="images/rv64/virt.dtb", help="Output .dtb path")
     args = parser.parse_args()
 
     out_dir = os.path.dirname(args.output)
     if out_dir:
         os.makedirs(out_dir, exist_ok=True)
-    dtb = build_rv64_virt_dtb(args.ram_mb, args.bootargs, args.isa)
+    dtb = build_rv64_virt_dtb(args.ram_mb, args.bootargs, args.isa, args.initrd_start, args.initrd_end)
     with open(args.output, "wb") as fp:
         fp.write(dtb)
     print(f"Wrote {args.output} ({len(dtb)} bytes, ram={args.ram_mb} MiB, isa={args.isa})")

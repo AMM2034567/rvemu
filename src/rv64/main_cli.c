@@ -153,6 +153,7 @@ static uint8_t *read_file_all(const char *path, size_t *out_len) {
 static void print_usage(const char *prog) {
     fprintf(stderr,
             "Usage: %s <kernel-Image> [--dtb <virt.dtb>] [--bios <fw_jump.bin>] "
+            "[--initrd <initrd.cpio>] [--initrd-addr <hex>] "
             "[--disk <rootfs.img>] [--disk-ro] [--ram-mb <N>] [--max-insns <N>] [--no-raw]\n"
             "\n"
             "Without --bios: uses built-in minimal SBI and boots kernel in S-mode at 0x80200000.\n"
@@ -165,6 +166,8 @@ int main(int argc, char **argv) {
     const char *img_path = NULL;
     const char *dtb_path = NULL;
     const char *bios_path = NULL;
+    const char *initrd_path = NULL;
+    uint64_t initrd_addr = RV64_RAM_BASE + 0x04000000ull; /* 64 MiB offset */
     const char *disk_path = NULL;
     bool disk_ro = false;
     uint32_t ram_mb = 128u;
@@ -178,6 +181,10 @@ int main(int argc, char **argv) {
             dtb_path = argv[++i];
         } else if (strcmp(argv[i], "--bios") == 0 && i + 1 < argc) {
             bios_path = argv[++i];
+        } else if (strcmp(argv[i], "--initrd") == 0 && i + 1 < argc) {
+            initrd_path = argv[++i];
+        } else if (strcmp(argv[i], "--initrd-addr") == 0 && i + 1 < argc) {
+            initrd_addr = (uint64_t)strtoull(argv[++i], NULL, 0);
         } else if (strcmp(argv[i], "--disk") == 0 && i + 1 < argc) {
             disk_path = argv[++i];
         } else if (strcmp(argv[i], "--disk-ro") == 0) {
@@ -206,12 +213,13 @@ int main(int argc, char **argv) {
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
     if (!ram) { fprintf(stderr, "error: cannot allocate %u MiB RAM\n", ram_mb); return 1; }
 
-    size_t img_len = 0, bios_len = 0, dtb_len = 0;
+    size_t img_len = 0, bios_len = 0, dtb_len = 0, initrd_len = 0;
     uint8_t *img = read_file_all(img_path, &img_len);
     uint8_t *bios = bios_path ? read_file_all(bios_path, &bios_len) : NULL;
     uint8_t *dtb = dtb_path ? read_file_all(dtb_path, &dtb_len) : NULL;
-    if (!img || (bios_path && !bios) || (dtb_path && !dtb)) {
-        free(dtb); free(bios); free(img); free(ram); return 1;
+    uint8_t *initrd = initrd_path ? read_file_all(initrd_path, &initrd_len) : NULL;
+    if (!img || (bios_path && !bios) || (dtb_path && !dtb) || (initrd_path && !initrd)) {
+        free(initrd); free(dtb); free(bios); free(img); free(ram); return 1;
     }
 
     uint64_t kernel_addr = RV64_RAM_BASE + 0x200000ull;
@@ -229,6 +237,12 @@ int main(int argc, char **argv) {
     }
     if (!rv64_load_bytes(&cpu, kernel_addr, img, img_len)) {
         fprintf(stderr, "error: kernel does not fit\n"); return 1;
+    }
+    if (initrd) {
+        if (!rv64_load_bytes(&cpu, initrd_addr, initrd, initrd_len)) {
+            fprintf(stderr, "error: initrd does not fit at 0x%llx\n", (unsigned long long)initrd_addr);
+            return 1;
+        }
     }
     if (dtb) {
         uint64_t aligned = ((uint64_t)dtb_len + 4095ull) & ~4095ull;
@@ -305,6 +319,7 @@ int main(int argc, char **argv) {
         } else if (st == RV64_STATUS_REBOOT) {
             if (bios) rv64_load_bytes(&cpu, RV64_RAM_BASE, bios, bios_len);
             rv64_load_bytes(&cpu, kernel_addr, img, img_len);
+            if (initrd) rv64_load_bytes(&cpu, initrd_addr, initrd, initrd_len);
             if (dtb) rv64_load_bytes(&cpu, dtb_addr, dtb, dtb_len);
             rv64_reset(&cpu, start_pc, dtb_addr, bios == NULL);
             fprintf(stderr, "\n[rv64emu] guest reboot\n");
@@ -322,6 +337,6 @@ int main(int argc, char **argv) {
 done:
     restore_term();
     if (blk_ctx.fp) fclose(blk_ctx.fp);
-    free(dtb); free(bios); free(img); free(ram);
+    free(initrd); free(dtb); free(bios); free(img); free(ram);
     return 0;
 }
