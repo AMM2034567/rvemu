@@ -795,15 +795,44 @@ async function handleFile(file, kind) {
   refreshCustomStatus();
 }
 
+const TERM_SENTINEL = " ";
+let isComposing = false;
+
+function resetTermInput() {
+  termInput.value = TERM_SENTINEL;
+  try {
+    termInput.setSelectionRange(TERM_SENTINEL.length, TERM_SENTINEL.length);
+  } catch {}
+}
+
+function stripSentinel(val) {
+  if (val.startsWith(TERM_SENTINEL)) return val.slice(TERM_SENTINEL.length);
+  if (val.endsWith(TERM_SENTINEL)) return val.slice(0, -TERM_SENTINEL.length);
+  return val;
+}
+
+function sendRxText(text) {
+  if (!text) return;
+  const normalized = text.replace(/\r\n/g, "\r").replace(/\n/g, "\r");
+  sendRxBytes(Array.from(encoder.encode(normalized)));
+}
+
 function focusTerminal() {
+  if (!isComposing && termInput.value === "") {
+    resetTermInput();
+  }
   termInput.focus({ preventScroll: true });
 }
 
+resetTermInput();
 termWrap.addEventListener("click", focusTerminal);
 
 document.addEventListener("keydown", (ev) => {
   const tag = ev.target && ev.target.tagName;
   if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") return;
+
+  // Let mobile soft keyboards and desktop IMEs commit via compositionend / input.
+  if (ev.isComposing || ev.keyCode === 229 || ev.key === "Process") return;
 
   if (ev.ctrlKey && !ev.metaKey && !ev.altKey) {
     const k = ev.key.toLowerCase();
@@ -851,11 +880,57 @@ document.addEventListener("keydown", (ev) => {
       sendRxBytes([27, 91, 68]);
       break;
     default:
-      if (ev.key.length === 1) {
+      if (ev.key && ev.key.length === 1) {
         ev.preventDefault();
-        sendRxBytes(Array.from(encoder.encode(ev.key)));
+        sendRxText(ev.key);
       }
       break;
+  }
+});
+
+termInput.addEventListener("compositionstart", () => {
+  isComposing = true;
+});
+
+termInput.addEventListener("compositionend", (ev) => {
+  isComposing = false;
+  const committed = (typeof ev.data === "string" && ev.data.length > 0)
+    ? ev.data
+    : stripSentinel(termInput.value);
+  resetTermInput();
+  if (committed) {
+    sendRxText(committed);
+  }
+});
+
+termInput.addEventListener("input", (ev) => {
+  const inputType = ev.inputType || "";
+  if (inputType === "insertFromComposition" || inputType === "insertCompositionText") {
+    return;
+  }
+  if (inputType === "insertLineBreak" || inputType === "insertParagraph") {
+    resetTermInput();
+    sendRxBytes([13]);
+    return;
+  }
+  if (inputType === "deleteContentBackward") {
+    resetTermInput();
+    sendRxBytes([127]);
+    return;
+  }
+  if (isComposing) return;
+
+  const val = termInput.value;
+  if (val === "") {
+    // Fallback for older mobile WebViews that omit inputType on Backspace
+    resetTermInput();
+    sendRxBytes([127]);
+    return;
+  }
+  const text = stripSentinel(val);
+  resetTermInput();
+  if (text) {
+    sendRxText(text);
   }
 });
 
@@ -863,7 +938,8 @@ termInput.addEventListener("paste", (ev) => {
   const txt = ev.clipboardData && ev.clipboardData.getData("text");
   if (txt) {
     ev.preventDefault();
-    sendRxBytes(Array.from(encoder.encode(txt.replace(/\n/g, "\r"))));
+    sendRxText(txt);
+    resetTermInput();
   }
 });
 
