@@ -29,8 +29,17 @@ let savedInitrd = null;
 let savedInitrdAddr = 0;
 let savedRamMb = 64;
 
-/* In-memory Uint8Array + Copy-on-Write 512-byte sector overlay backed by IndexedDB */
+/* In-memory Uint8Array OR lazy File/Blob (via FileReaderSync + LRU chunk cache)
+ * + Copy-on-Write 512-byte sector overlay backed by IndexedDB. */
+const CHUNK_SIZE = 128 * 1024; // 128 KiB (256 x 512B sectors)
+const MAX_CACHED_CHUNKS = 32;  // 4 MiB max read cache
+
 let baseDisk = null;
+let baseDiskFile = null;
+let baseDiskSize = 0; // Padded to multiple of SECTOR_SIZE
+let diskReader = null;
+let diskChunkCache = new Map();
+let diskReadErrorLogged = false;
 let diskKey = null;
 let cowSectors = new Map();
 let pendingFlush = new Set();
@@ -75,6 +84,52 @@ function computeDiskKey(name, bytes) {
     mix(bytes.byteLength - 4096, 4096);
   }
   return `${name || "disk"}:${bytes.byteLength}:${h.toString(16).padStart(8, "0")}`;
+}
+
+function computeDiskKeyFromFile(name, file) {
+  let h = 0x811c9dc5 >>> 0;
+  const mixBytes = (bytes) => {
+    for (let i = 0; i < bytes.byteLength; i++) {
+      h ^= bytes[i];
+      h = Math.imul(h, 0x01000193) >>> 0;
+    }
+  };
+  const headEnd = Math.min(file.size, 4096);
+  if (headEnd > 0) {
+    mixBytes(new Uint8Array(diskReader.readAsArrayBuffer(file.slice(0, headEnd))));
+  }
+  if (file.size > 4096) {
+    const tailStart = file.size - 4096;
+    mixBytes(new Uint8Array(diskReader.readAsArrayBuffer(file.slice(tailStart, file.size))));
+  }
+  return `${name || "disk"}:${file.size}:${h.toString(16).padStart(8, "0")}`;
+}
+
+function readDiskChunk(chunkIndex) {
+  let chunk = diskChunkCache.get(chunkIndex);
+  if (chunk) {
+    // Promote to most-recently-used
+    diskChunkCache.delete(chunkIndex);
+    diskChunkCache.set(chunkIndex, chunk);
+    return chunk;
+  }
+  const start = chunkIndex * CHUNK_SIZE;
+  const end = Math.min(baseDiskFile.size, start + CHUNK_SIZE);
+  const readLen = Math.max(0, end - start);
+  const raw = new Uint8Array(diskReader.readAsArrayBuffer(baseDiskFile.slice(start, end)));
+  const paddedLen = Math.min(CHUNK_SIZE, Math.ceil(readLen / SECTOR_SIZE) * SECTOR_SIZE);
+  if (raw.byteLength === paddedLen) {
+    chunk = raw;
+  } else {
+    chunk = new Uint8Array(paddedLen);
+    chunk.set(raw, 0);
+  }
+  if (diskChunkCache.size >= MAX_CACHED_CHUNKS) {
+    const oldestKey = diskChunkCache.keys().next().value;
+    diskChunkCache.delete(oldestKey);
+  }
+  diskChunkCache.set(chunkIndex, chunk);
+  return chunk;
 }
 
 async function loadCowFromDb(key) {
@@ -173,7 +228,7 @@ async function clearCowOverlay() {
 const decoder = new TextDecoder("utf-8", { fatal: false });
 
 function hostBlkRead(secLo, secHi, dstPtr, count) {
-  if (!baseDisk || !wasm64) return 0;
+  if (baseDiskSize === 0 || !wasm64) return 0;
   const startSector = secHi * 4294967296 + (secLo >>> 0);
   const mem = new Uint8Array(wasm64.memory.buffer, dstPtr, count * SECTOR_SIZE);
   for (let i = 0; i < count; i++) {
@@ -183,20 +238,39 @@ function hostBlkRead(secLo, secHi, dstPtr, count) {
       mem.set(dirty, i * SECTOR_SIZE);
     } else {
       const off = s * SECTOR_SIZE;
-      if (off + SECTOR_SIZE > baseDisk.byteLength) return 0;
-      mem.set(baseDisk.subarray(off, off + SECTOR_SIZE), i * SECTOR_SIZE);
+      if (off + SECTOR_SIZE > baseDiskSize) return 0;
+      if (baseDisk) {
+        mem.set(baseDisk.subarray(off, off + SECTOR_SIZE), i * SECTOR_SIZE);
+      } else if (baseDiskFile) {
+        const chunkIndex = Math.floor(off / CHUNK_SIZE);
+        const chunkOff = off - chunkIndex * CHUNK_SIZE;
+        try {
+          const chunk = readDiskChunk(chunkIndex);
+          if (chunkOff + SECTOR_SIZE > chunk.byteLength) return 0;
+          mem.set(chunk.subarray(chunkOff, chunkOff + SECTOR_SIZE), i * SECTOR_SIZE);
+        } catch (err) {
+          if (!diskReadErrorLogged) {
+            diskReadErrorLogged = true;
+            const msg = err && err.message ? err.message : String(err);
+            self.postMessage({ type: "tx", text: `\r\n\x1b[31m[disk] Lazy read failed at sector ${s}: ${msg}\x1b[0m\r\n` });
+          }
+          return 0;
+        }
+      } else {
+        return 0;
+      }
     }
   }
   return 1;
 }
 
 function hostBlkWrite(secLo, secHi, srcPtr, count) {
-  if (!baseDisk || !wasm64) return 0;
+  if (baseDiskSize === 0 || !wasm64) return 0;
   const startSector = secHi * 4294967296 + (secLo >>> 0);
   const mem = new Uint8Array(wasm64.memory.buffer, srcPtr, count * SECTOR_SIZE);
   for (let i = 0; i < count; i++) {
     const s = startSector + i;
-    if ((s + 1) * SECTOR_SIZE > baseDisk.byteLength) return 0;
+    if ((s + 1) * SECTOR_SIZE > baseDiskSize) return 0;
     let copy = cowSectors.get(s);
     if (!copy) {
       copy = new Uint8Array(SECTOR_SIZE);
@@ -312,8 +386,8 @@ function loadAndReset() {
       dtbAddr = (RV64_RAM_BASE + dtbOffset) >>> 0;
     }
 
-    if (baseDisk && baseDisk.byteLength > 0) {
-      const sectors = Math.ceil(baseDisk.byteLength / SECTOR_SIZE);
+    if (baseDiskSize > 0) {
+      const sectors = baseDiskSize / SECTOR_SIZE;
       wasm.emu_disk_attach(sectors >>> 0, Math.floor(sectors / 4294967296) >>> 0, 0);
     } else {
       wasm.emu_disk_attach(0, 0, 0);
@@ -429,8 +503,29 @@ self.onmessage = async (ev) => {
       savedInitrdAddr = msg.initrdAddr || 0;
       savedRamMb = msg.ramMb || (arch === "rv64" ? 128 : 64);
 
-      if (msg.disk) {
+      if (msg.diskFile) {
+        if (typeof FileReaderSync === "undefined") {
+          throw new Error("FileReaderSync is not supported in this browser worker");
+        }
+        diskReader = new FileReaderSync();
+        baseDisk = null;
+        baseDiskFile = msg.diskFile;
+        baseDiskSize = Math.ceil(msg.diskFile.size / SECTOR_SIZE) * SECTOR_SIZE;
+        diskChunkCache.clear();
+        diskReadErrorLogged = false;
+        diskKey = computeDiskKeyFromFile(msg.diskName || msg.diskFile.name, msg.diskFile);
+        await loadCowFromDb(diskKey);
+        if (cowSectors.size > 0) {
+          self.postMessage({
+            type: "tx",
+            text: `\x1b[32m[cow] Restored ${cowSectors.size} persisted sectors from IndexedDB\x1b[0m\r\n`,
+          });
+        }
+      } else if (msg.disk) {
         const rawDisk = new Uint8Array(msg.disk);
+        baseDiskFile = null;
+        diskChunkCache.clear();
+        diskReadErrorLogged = false;
         diskKey = computeDiskKey(msg.diskName, rawDisk);
         const rem = rawDisk.byteLength % SECTOR_SIZE;
         if (rem !== 0) {
@@ -439,6 +534,7 @@ self.onmessage = async (ev) => {
         } else {
           baseDisk = rawDisk;
         }
+        baseDiskSize = baseDisk.byteLength;
         await loadCowFromDb(diskKey);
         if (cowSectors.size > 0) {
           self.postMessage({
@@ -448,6 +544,10 @@ self.onmessage = async (ev) => {
         }
       } else if (msg.clearDisk) {
         baseDisk = null;
+        baseDiskFile = null;
+        baseDiskSize = 0;
+        diskChunkCache.clear();
+        diskReadErrorLogged = false;
         diskKey = null;
         cowSectors.clear();
         pendingFlush.clear();

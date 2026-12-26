@@ -11,27 +11,25 @@
     return (u8[off] | (u8[off + 1] << 8) | (u8[off + 2] << 16) | (u8[off + 3] << 24)) >>> 0;
   }
 
-  function parseDirEntries(isoBytes, lba, size) {
-    const start = lba * SECTOR_SIZE;
-    const end = Math.min(isoBytes.byteLength, start + size);
+  function parseDirEntriesFromSlice(dirBytes, size) {
+    const end = Math.min(dirBytes.byteLength, size);
     const entries = [];
-    let off = start;
+    let off = 0;
 
     while (off < end) {
-      const recLen = isoBytes[off];
+      const recLen = dirBytes[off];
       if (recLen === 0) {
-        const rel = off - start;
-        const nextRel = (Math.floor(rel / SECTOR_SIZE) + 1) * SECTOR_SIZE;
-        if (start + nextRel <= off) break;
-        off = start + nextRel;
+        const nextRel = (Math.floor(off / SECTOR_SIZE) + 1) * SECTOR_SIZE;
+        if (nextRel <= off) break;
+        off = nextRel;
         continue;
       }
       if (off + recLen > end) break;
-      const extLba = readU32LE(isoBytes, off + 2);
-      const extLen = readU32LE(isoBytes, off + 10);
-      const flags = isoBytes[off + 25];
-      const nameLen = isoBytes[off + 32];
-      const rawName = isoBytes.subarray(off + 33, off + 33 + nameLen);
+      const extLba = readU32LE(dirBytes, off + 2);
+      const extLen = readU32LE(dirBytes, off + 10);
+      const flags = dirBytes[off + 25];
+      const nameLen = dirBytes[off + 32];
+      const rawName = dirBytes.subarray(off + 33, off + 33 + nameLen);
 
       if ((nameLen === 1 && (rawName[0] === 0 || rawName[0] === 1)) || nameLen === 0) {
         off += recLen;
@@ -43,12 +41,12 @@
       const rrChunks = [];
       const recEnd = off + recLen;
       while (suOff + 4 <= recEnd) {
-        const s0 = isoBytes[suOff];
-        const s1 = isoBytes[suOff + 1];
-        const slen = isoBytes[suOff + 2];
+        const s0 = dirBytes[suOff];
+        const s1 = dirBytes[suOff + 1];
+        const slen = dirBytes[suOff + 2];
         if (slen < 4 || suOff + slen > recEnd) break;
         if (s0 === 0x4e && s1 === 0x4d && slen > 5) { // "NM"
-          rrChunks.push(isoBytes.subarray(suOff + 5, suOff + slen));
+          rrChunks.push(dirBytes.subarray(suOff + 5, suOff + slen));
         }
         suOff += slen;
       }
@@ -79,24 +77,54 @@
     return entries;
   }
 
+  function parsePvd(pvdBytes) {
+    if (pvdBytes.byteLength < SECTOR_SIZE) {
+      throw new Error("File is too small to be an ISO 9660 image");
+    }
+    const magic = asciiDecoder.decode(pvdBytes.subarray(1, 6));
+    if (magic !== "CD001") {
+      throw new Error("Invalid ISO 9660 signature (expected CD001 at sector 16)");
+    }
+    return {
+      volumeId: asciiDecoder.decode(pvdBytes.subarray(40, 72)).trim(),
+      rootLba: readU32LE(pvdBytes, 156 + 2),
+      rootLen: readU32LE(pvdBytes, 156 + 10),
+    };
+  }
+
+  function findBootAssetsInEntries(entries) {
+    let kernel = null;
+    let initrd = null;
+    let cfg = null;
+
+    for (const e of entries) {
+      if (e.isDir) continue;
+      const low = e.path.toLowerCase();
+      if (!kernel && (low.includes("/vmlinuz") || low.endsWith("/image"))) {
+        kernel = e;
+      } else if (!initrd && (low.includes("/initramfs") || low.includes("/initrd"))) {
+        initrd = e;
+      } else if (!cfg && (low.endsWith("grub.cfg") || low.endsWith("extlinux.conf"))) {
+        cfg = e;
+      }
+    }
+    return { kernel, initrd, cfg };
+  }
+
   function openIso(isoArrayBuffer) {
     const u8 = isoArrayBuffer instanceof Uint8Array ? isoArrayBuffer : new Uint8Array(isoArrayBuffer);
     if (u8.byteLength < 17 * SECTOR_SIZE) {
       throw new Error("File is too small to be an ISO 9660 image");
     }
     const pvdOff = 16 * SECTOR_SIZE;
-    const magic = asciiDecoder.decode(u8.subarray(pvdOff + 1, pvdOff + 6));
-    if (magic !== "CD001") {
-      throw new Error("Invalid ISO 9660 signature (expected CD001 at sector 16)");
-    }
-
-    const volumeId = asciiDecoder.decode(u8.subarray(pvdOff + 40, pvdOff + 72)).trim();
-    const rootLba = readU32LE(u8, pvdOff + 156 + 2);
-    const rootLen = readU32LE(u8, pvdOff + 156 + 10);
+    const { volumeId, rootLba, rootLen } = parsePvd(u8.subarray(pvdOff, pvdOff + SECTOR_SIZE));
 
     function listRecursive(lba, size, prefix = "", depth = 0) {
+      const start = lba * SECTOR_SIZE;
+      if (start >= u8.byteLength || size <= 0) return [];
+      const slice = u8.subarray(start, Math.min(u8.byteLength, start + size));
       const out = [];
-      for (const e of parseDirEntries(u8, lba, size)) {
+      for (const e of parseDirEntriesFromSlice(slice, size)) {
         const full = `${prefix}/${e.name}`;
         out.push({ ...e, path: full });
         if (e.isDir && depth < 3 && (prefix === "" || prefix.toLowerCase().startsWith("/boot"))) {
@@ -117,26 +145,55 @@
       return u8.slice(start, end);
     }
 
-    function findBootAssets() {
-      let kernel = null;
-      let initrd = null;
-      let cfg = null;
+    return {
+      volumeId,
+      entries,
+      readEntryBytes,
+      findBootAssets: () => findBootAssetsInEntries(entries),
+    };
+  }
 
-      for (const e of entries) {
-        if (e.isDir) continue;
-        const low = e.path.toLowerCase();
-        if (!kernel && (low.includes("/vmlinuz") || low.endsWith("/image"))) {
-          kernel = e;
-        } else if (!initrd && (low.includes("/initramfs") || low.includes("/initrd"))) {
-          initrd = e;
-        } else if (!cfg && (low.endsWith("grub.cfg") || low.endsWith("extlinux.conf"))) {
-          cfg = e;
+  async function openIsoFromFile(file) {
+    if (!file || file.size < 17 * SECTOR_SIZE) {
+      throw new Error("File is too small to be an ISO 9660 image");
+    }
+    const pvdBuf = await file.slice(16 * SECTOR_SIZE, 17 * SECTOR_SIZE).arrayBuffer();
+    const { volumeId, rootLba, rootLen } = parsePvd(new Uint8Array(pvdBuf));
+
+    async function listRecursive(lba, size, prefix = "", depth = 0) {
+      const start = lba * SECTOR_SIZE;
+      if (start >= file.size || size <= 0) return [];
+      const end = Math.min(file.size, start + size);
+      const dirBuf = await file.slice(start, end).arrayBuffer();
+      const out = [];
+      for (const e of parseDirEntriesFromSlice(new Uint8Array(dirBuf), size)) {
+        const full = `${prefix}/${e.name}`;
+        out.push({ ...e, path: full });
+        if (e.isDir && depth < 3 && (prefix === "" || prefix.toLowerCase().startsWith("/boot"))) {
+          out.push(...(await listRecursive(e.lba, e.size, full, depth + 1)));
         }
       }
-      return { kernel, initrd, cfg };
+      return out;
     }
 
-    return { volumeId, entries, readEntryBytes, findBootAssets };
+    const entries = await listRecursive(rootLba, rootLen);
+
+    async function readEntryBytes(entry) {
+      const start = entry.lba * SECTOR_SIZE;
+      const end = start + entry.size;
+      if (end > file.size) {
+        throw new Error(`ISO entry ${entry.path} extends past end of image`);
+      }
+      const ab = await file.slice(start, end).arrayBuffer();
+      return new Uint8Array(ab);
+    }
+
+    return {
+      volumeId,
+      entries,
+      readEntryBytes,
+      findBootAssets: () => findBootAssetsInEntries(entries),
+    };
   }
 
   async function gunzipBytes(bytes) {
@@ -213,5 +270,5 @@
     return { bytes: u8, format: "raw initrd" };
   }
 
-  globalScope.rvemuIso = { openIso, unpackKernel, unpackInitrd, isRawRiscvImage, extractBootargsFromCfg };
+  globalScope.rvemuIso = { openIso, openIsoFromFile, unpackKernel, unpackInitrd, isRawRiscvImage, extractBootargsFromCfg };
 })(typeof self !== "undefined" ? self : globalThis);

@@ -458,7 +458,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js");
+const worker = new Worker("worker.js?v=4");
 let selectedArch = "rv32";
 let customImage = null;
 let customImageName = "";
@@ -629,8 +629,7 @@ async function bootIsoFile(file) {
   writeTerminal(`Reading ISO: ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MiB)...\r\n`);
 
   try {
-    const isoBuf = await file.arrayBuffer();
-    const iso = rvemuIso.openIso(isoBuf);
+    const iso = await rvemuIso.openIsoFromFile(file);
     writeTerminal(`ISO Volume ID: ${iso.volumeId || "(none)"}\r\n`);
     const assets = iso.findBootAssets();
     if (!assets.kernel) {
@@ -638,7 +637,7 @@ async function bootIsoFile(file) {
     }
 
     writeTerminal(`Found kernel : ${assets.kernel.path} (${(assets.kernel.size / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
-    const rawKernel = iso.readEntryBytes(assets.kernel);
+    const rawKernel = await iso.readEntryBytes(assets.kernel);
     const unpacked = await rvemuIso.unpackKernel(rawKernel);
     writeTerminal(`Unpacked     : ${unpacked.format} (${(unpacked.bytes.byteLength / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
 
@@ -647,7 +646,7 @@ async function bootIsoFile(file) {
     let initrdEnd = 0;
     if (assets.initrd) {
       writeTerminal(`Found initrd : ${assets.initrd.path} (${(assets.initrd.size / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
-      const rawInitrd = iso.readEntryBytes(assets.initrd);
+      const rawInitrd = await iso.readEntryBytes(assets.initrd);
       const unpInitrd = await rvemuIso.unpackInitrd(rawInitrd);
       initrdBytes = unpInitrd.bytes;
       if (unpInitrd.format !== "raw initrd") {
@@ -661,7 +660,7 @@ async function bootIsoFile(file) {
 
     let bootargs = "console=ttyS0 modules=loop,squashfs,sd-mod,usb-storage";
     if (assets.cfg) {
-      const cfgText = new TextDecoder("utf-8", { fatal: false }).decode(iso.readEntryBytes(assets.cfg));
+      const cfgText = new TextDecoder("utf-8", { fatal: false }).decode(await iso.readEntryBytes(assets.cfg));
       const parsed = rvemuIso.extractBootargsFromCfg(cfgText);
       if (parsed) {
         bootargs = parsed.includes("console=") ? parsed : `${parsed} console=ttyS0`;
@@ -687,7 +686,7 @@ async function bootIsoFile(file) {
 
     setFileBannerParts(
       [
-        { label: "Running ISO", name: file.name, meta: `${(file.size / (1024 * 1024)).toFixed(1)} MiB` },
+        { label: "Running ISO", name: file.name, meta: `${(file.size / (1024 * 1024)).toFixed(1)} MiB, lazy` },
         { label: "Kernel", name: assets.kernel.name, meta: `${(unpacked.bytes.byteLength / (1024 * 1024)).toFixed(1)} MiB` },
         ...(initrdBytes ? [{ label: "Initrd", name: assets.initrd.name, meta: `${(initrdBytes.byteLength / (1024 * 1024)).toFixed(1)} MiB` }] : []),
       ],
@@ -700,7 +699,7 @@ async function bootIsoFile(file) {
     const dBuf = dtbBytes.buffer.byteLength === dtbBytes.byteLength
       ? dtbBytes.buffer
       : dtbBytes.slice(0).buffer;
-    const transfers = [kBuf, dBuf, isoBuf];
+    const transfers = [kBuf, dBuf];
     let iBuf = null;
     if (initrdBytes) {
       iBuf = initrdBytes.buffer.byteLength === initrdBytes.byteLength
@@ -709,7 +708,7 @@ async function bootIsoFile(file) {
       transfers.push(iBuf);
     }
 
-    writeTerminal(`Booting RV64GC with ${effectiveRamMb} MiB RAM (direct ISO mode, zero-copy disk)...\r\n\r\n`);
+    writeTerminal(`Booting RV64GC with ${effectiveRamMb} MiB RAM (direct ISO mode, lazy sector reads)...\r\n\r\n`);
     worker.postMessage(
       {
         type: "boot",
@@ -719,7 +718,8 @@ async function bootIsoFile(file) {
         initrd: iBuf,
         initrdAddr,
         bios: null,
-        disk: isoBuf,
+        disk: null,
+        diskFile: file,
         diskName: file.name,
         clearDisk: false,
         ramMb: effectiveRamMb,
