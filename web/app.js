@@ -22,6 +22,9 @@ const mmioFooter = document.getElementById("mmio-footer");
 const btnDemo = document.getElementById("btn-demo");
 const btnBootCustom = document.getElementById("btn-boot-custom");
 const btnClearCow = document.getElementById("btn-clear-cow");
+const netGroup = document.getElementById("net-group");
+const netRelayUrlInput = document.getElementById("net-relay-url");
+const btnNetToggle = document.getElementById("btn-net-toggle");
 const btnReset = document.getElementById("btn-reset");
 const btnClear = document.getElementById("btn-clear");
 const fileImageInput = document.getElementById("file-image");
@@ -37,6 +40,8 @@ try {
   if (savedVdb !== null && ["0", "64", "128", "256"].includes(savedVdb)) {
     vdiskSelect.value = savedVdb;
   }
+  const savedRelay = localStorage.getItem("rvemu-net-relay");
+  if (savedRelay) netRelayUrlInput.value = savedRelay;
 } catch {}
 
 const encoder = new TextEncoder();
@@ -588,9 +593,10 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=9");
+const worker = new Worker("worker.js?v=10");
 let selectedArch = "rv32";
 let currentIsoFile = null;
+let netState = "off";
 let customImage = null;
 let customImageName = "";
 let customDtb = null;
@@ -607,17 +613,18 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "39.5 KB C→Wasm · dcache + O(1) TLB + 2× virtio-blk"
+    ? "44.0 KB C→Wasm · dcache + 2×blk + virtio-net"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
   btnClearCow.classList.toggle("hidden", !is64);
+  netGroup.classList.toggle("hidden", !is64);
   vdiskSelect.classList.toggle("hidden", !is64);
   metricCowWrap.classList.toggle("hidden", !is64);
   btnDemo.classList.toggle("hidden", is64);
   ramSelect.value = is64 ? "128" : "64";
   mmioFooter.textContent = is64
-    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · virtio-blk 0x10001000/2000"
+    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000"
     : "MMIO: UART 0x10000000 · CLINT 0x11000000 · Syscon 0x11100000 · RAM 0x80000000";
   refreshCustomStatus();
 }
@@ -677,6 +684,24 @@ worker.onmessage = (ev) => {
       } else {
         metricCow.textContent = `${msg.cowDirty} sec${stateTag}`;
       }
+    }
+  } else if (msg.type === "net_status") {
+    netState = msg.state || "off";
+    btnNetToggle.classList.remove("net-on", "net-err");
+    if (netState === "connected") {
+      btnNetToggle.textContent = "Net ON";
+      btnNetToggle.classList.add("net-on");
+      btnNetToggle.title = `Connected to ${msg.detail || netRelayUrlInput.value}`;
+    } else if (netState === "connecting") {
+      btnNetToggle.textContent = "Net…";
+      btnNetToggle.title = `Connecting to ${msg.detail || netRelayUrlInput.value}`;
+    } else if (netState === "error") {
+      btnNetToggle.textContent = "Net ERR";
+      btnNetToggle.classList.add("net-err");
+      btnNetToggle.title = msg.detail || "WebSocket relay error (run: node scripts/net_relay.mjs)";
+    } else {
+      btnNetToggle.textContent = "Net";
+      btnNetToggle.title = "Connect to WebSocket net relay (run: node scripts/net_relay.mjs)";
     }
   } else if (msg.type === "reboot_iso") {
     if (currentIsoFile) {
@@ -838,6 +863,7 @@ async function bootIsoFile(file) {
       initrdStart: initrdAddr,
       initrdEnd,
       enableBlk2: vdbMb > 0,
+      enableNet: true,
     });
 
     setFileBannerParts(
@@ -1120,6 +1146,19 @@ btnBootCustom.addEventListener("click", bootCustom);
 btnClearCow.addEventListener("click", () => {
   worker.postMessage({ type: "clear_cow" });
   focusTerminal();
+});
+btnNetToggle.addEventListener("click", () => {
+  if (netState === "connected" || netState === "connecting") {
+    worker.postMessage({ type: "net_disconnect" });
+  } else {
+    const url = (netRelayUrlInput.value || "").trim();
+    try { localStorage.setItem("rvemu-net-relay", url); } catch {}
+    worker.postMessage({ type: "net_connect", url });
+  }
+  focusTerminal();
+});
+netRelayUrlInput.addEventListener("change", () => {
+  try { localStorage.setItem("rvemu-net-relay", (netRelayUrlInput.value || "").trim()); } catch {}
 });
 btnReset.addEventListener("click", () => {
   clearTerminal();

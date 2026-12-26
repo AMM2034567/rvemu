@@ -41,8 +41,10 @@ jobs:
         run: |
           node --check web/dtb.js
           node --check web/iso.js
+          node --check web/net.js
           node --check web/worker.js
           node --check web/app.js
+          node --check scripts/net_relay.mjs
 
       - name: Smoke-test Wasm modules
         run: |
@@ -64,7 +66,7 @@ jobs:
           '
           node -e '
             const fs = require("fs");
-            const imports = { env: { host_blk_read: () => 0, host_blk_write: () => 0 } };
+            const imports = { env: { host_blk_read: () => 0, host_blk_write: () => 0, host_net_tx: () => {} } };
             WebAssembly.instantiate(fs.readFileSync("web/rv64emu.wasm"), imports).then(({instance}) => {
               const e = instance.exports;
               if (!e.emu_init(16 * 1024 * 1024)) throw new Error("rv64 init failed");

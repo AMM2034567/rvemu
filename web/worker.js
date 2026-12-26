@@ -1,4 +1,8 @@
-/* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64IMAC + Sv39 + virtio-blk). */
+/* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64GC + Sv39 + 2x virtio-blk + virtio-net). */
+
+if (typeof importScripts === "function") {
+  importScripts("net.js?v=10");
+}
 
 const RV32_RAM_BASE = 0x80000000;
 const RV64_RAM_BASE = 0x80000000;
@@ -495,14 +499,67 @@ function hostBlkWrite(slot, secLo, secHi, srcPtr, count) {
   return 1;
 }
 
+/* --- Virtual networking (virtio-net <-> pure-JS TCP/IP stack <-> WS relay) --- */
+const NET_RX_QUEUE_MAX = 256;
+let netRxQueue = [];
+let netState = "off";
+let netDetail = "";
+let vnet = null;
+
+function flushNetRx() {
+  if (arch !== "rv64" || !wasm64 || netRxQueue.length === 0) return;
+  const rxPtr = wasm64.emu_net_rx_ptr();
+  while (netRxQueue.length > 0) {
+    const frame = netRxQueue[0];
+    if (frame.byteLength > 1600) {
+      netRxQueue.shift();
+      continue;
+    }
+    const view = new Uint8Array(wasm64.memory.buffer, rxPtr, frame.byteLength);
+    view.set(frame);
+    if (!wasm64.emu_net_push_rx(frame.byteLength)) {
+      break; // Guest has no free RX descriptors yet; retry later
+    }
+    netRxQueue.shift();
+  }
+}
+
+function initVnet() {
+  if (vnet || typeof rvemuNet === "undefined") return;
+  vnet = rvemuNet.createVirtualNet({
+    emitRxFrame: (frame) => {
+      if (netRxQueue.length >= NET_RX_QUEUE_MAX) netRxQueue.shift();
+      netRxQueue.push(frame);
+      flushNetRx();
+      if (running && !tickScheduled && !loopTimer) {
+        scheduleNextTick(false);
+      }
+    },
+    onStatusChange: (st, detail) => {
+      netState = st;
+      netDetail = detail || "";
+      self.postMessage({ type: "net_status", state: netState, detail: netDetail });
+    },
+  });
+}
+
+function hostNetTx(ptr, len) {
+  if (!wasm64 || !vnet || len === 0 || len > 1600) return;
+  const view = new Uint8Array(wasm64.memory.buffer, ptr, len);
+  const copy = new Uint8Array(len);
+  copy.set(view);
+  vnet.onGuestTxFrame(copy);
+  flushNetRx();
+}
+
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=9");
+      const resp = await fetch("rv64emu.wasm?v=10");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
-        env: { host_blk_read: hostBlkRead, host_blk_write: hostBlkWrite },
+        env: { host_blk_read: hostBlkRead, host_blk_write: hostBlkWrite, host_net_tx: hostNetTx },
       });
       wasm64 = instance.exports;
     }
@@ -612,6 +669,13 @@ function loadAndReset() {
       wasm.emu_disk_attach_slot(1, 0, 0, 0);
     }
 
+    initVnet();
+    netRxQueue = [];
+    if (vnet) vnet.reset();
+    if (wasm.emu_net_attach) {
+      wasm.emu_net_attach(vnet ? 1 : 0);
+    }
+
     const startPc = (savedBios && savedBios.byteLength > 0)
       ? RV64_RAM_BASE
       : (RV64_RAM_BASE + RV64_KERNEL_OFFSET);
@@ -665,8 +729,10 @@ function tick() {
   const sliceStart = performance.now();
   let status = STATUS_OK;
   for (let i = 0; i < 16; i++) {
+    flushNetRx();
     status = wasm.emu_run(200000);
     flushTx();
+    flushNetRx();
     if (status !== STATUS_OK) break;
     if (performance.now() - sliceStart >= 28) break;
   }
@@ -844,6 +910,11 @@ self.onmessage = async (ev) => {
     } else if (msg.type === "wipe_vdb") {
       await wipeVdbOverlay();
       self.postMessage({ type: "tx", text: "\r\n\x1b[33m[vdb] Wiped sparse virtual disk\x1b[0m\r\n" });
+    } else if (msg.type === "net_connect") {
+      initVnet();
+      if (vnet) vnet.connectRelay(msg.url || "");
+    } else if (msg.type === "net_disconnect") {
+      if (vnet) vnet.disconnectRelay();
     } else if (msg.type === "rx") {
       if (!wasm) return;
       const bytes = msg.bytes;

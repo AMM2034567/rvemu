@@ -5,6 +5,7 @@ RV64_CORE = \
 	src/rv64/rv64_plic.c \
 	src/rv64/rv64_uart.c \
 	src/rv64/rv64_virtio_blk.c \
+	src/rv64/rv64_virtio_net.c \
 	src/rv64/rv64_bus.c \
 	src/rv64/rv64_mmu.c \
 	src/rv64/rv64_sbi.c \

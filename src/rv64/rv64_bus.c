@@ -53,6 +53,11 @@ bool rv64_phys_read(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t *
         return true;
     }
 
+    if (paddr >= RV64_VIRTIO_NET_BASE && paddr < RV64_VIRTIO_NET_BASE + RV64_VIRTIO_NET_SIZE) {
+        *out = rv64_virtio_net_read(cpu, (uint32_t)(paddr - RV64_VIRTIO_NET_BASE), size);
+        return true;
+    }
+
     if (paddr >= RV64_PLIC_BASE && paddr < RV64_PLIC_BASE + RV64_PLIC_SIZE) {
         *out = rv64_plic_read(cpu, (uint32_t)(paddr - RV64_PLIC_BASE));
         return true;
@@ -107,6 +112,11 @@ bool rv64_phys_write(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t 
         uint32_t slot = (uint32_t)(rel / RV64_VIRTIO_BLK_SIZE);
         uint32_t off = (uint32_t)(rel % RV64_VIRTIO_BLK_SIZE);
         rv64_virtio_blk_write(cpu, slot, off, size, (uint32_t)(val & 0xFFFFFFFFu));
+        return true;
+    }
+
+    if (paddr >= RV64_VIRTIO_NET_BASE && paddr < RV64_VIRTIO_NET_BASE + RV64_VIRTIO_NET_SIZE) {
+        rv64_virtio_net_write(cpu, (uint32_t)(paddr - RV64_VIRTIO_NET_BASE), size, (uint32_t)(val & 0xFFFFFFFFu));
         return true;
     }
 

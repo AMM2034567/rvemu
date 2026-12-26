@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rvemu — RISC-V (RV32IMA / RV64GC) in the Browser</title>
-  <link rel="stylesheet" href="style.css?v=8" />
+  <link rel="stylesheet" href="style.css?v=10" />
 </head>
 <body>
   <div class="app">
@@ -68,6 +68,10 @@
       </div>
       <div class="toolbar-group">
         <button id="btn-clear-cow" class="btn hidden" type="button" title="Clear persisted IndexedDB CoW sectors">Clear CoW</button>
+        <div id="net-group" class="net-group hidden">
+          <input id="net-relay-url" class="net-input" type="text" value="ws://127.0.0.1:8787" spellcheck="false" aria-label="WebSocket network relay URL" title="Run: node scripts/net_relay.mjs" />
+          <button id="btn-net-toggle" class="btn" type="button">Net</button>
+        </div>
         <button id="btn-reset" class="btn" type="button">Reset</button>
         <button id="btn-clear" class="btn" type="button">Clear</button>
       </div>
@@ -88,8 +92,8 @@
     </footer>
   </div>
 
-  <script src="dtb.js?v=6"></script>
+  <script src="dtb.js?v=10"></script>
   <script src="iso.js?v=4"></script>
-  <script src="app.js?v=9"></script>
+  <script src="app.js?v=10"></script>
 </body>
 </html>

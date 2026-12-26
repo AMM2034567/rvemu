@@ -114,6 +114,7 @@
     initrdStart = 0,
     initrdEnd = 0,
     enableBlk2 = false,
+    enableNet = false,
   } = {}) {
     const ramSize = ramMb * 1024 * 1024;
     // Leave 64 KiB at the top of RAM for DTB
@@ -225,6 +226,15 @@
       f.propU32("reg", 0, 0x10002000, 0, 0x1000);
       f.propU32("interrupt-parent", 2);
       f.propU32("interrupts", 2);
+      f.endNode();
+    }
+
+    if (enableNet) {
+      f.beginNode("virtio_mmio@10003000");
+      f.propStr("compatible", "virtio,mmio");
+      f.propU32("reg", 0, 0x10003000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 3);
       f.endNode();
     }
 

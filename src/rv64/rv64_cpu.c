@@ -552,6 +552,11 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
         blk_attached[i] = cpu->blk[i].attached;
         blk_backend[i] = cpu->blk[i].backend;
     }
+    bool net_attached = cpu->net.attached;
+    uint8_t net_mac[6];
+    rv64_memcpy(net_mac, cpu->net.mac, 6);
+    rv64_net_tx_cb net_cb = cpu->net.tx_cb;
+    void *net_ud = cpu->net.tx_userdata;
 
     rv64_memzero(cpu, sizeof(*cpu));
     cpu->ram = ram;
@@ -569,10 +574,15 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
         cpu->blk[i].attached = blk_attached[i];
         cpu->blk[i].backend = blk_backend[i];
     }
+    cpu->net.attached = net_attached;
+    rv64_memcpy(cpu->net.mac, net_mac, 6);
+    cpu->net.tx_cb = net_cb;
+    cpu->net.tx_userdata = net_ud;
 
     rv64_plic_reset(cpu);
     rv64_uart_reset(cpu);
     rv64_virtio_blk_reset_all(cpu);
+    rv64_virtio_net_reset(cpu);
     rv64_tlb_flush_all(cpu);
 
     cpu->pc = start_pc;

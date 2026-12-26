@@ -13,11 +13,15 @@ extern int host_blk_read(uint32_t slot, uint32_t sector_lo, uint32_t sector_hi, 
 WASM_IMPORT("env", "host_blk_write")
 extern int host_blk_write(uint32_t slot, uint32_t sector_lo, uint32_t sector_hi, uint32_t src_ptr, uint32_t count);
 
+WASM_IMPORT("env", "host_net_tx")
+extern void host_net_tx(uint32_t ptr, uint32_t len);
+
 static rv64_state_t g_cpu;
 static rv64_dcache_entry_t g_dcache[RV64_DCACHE_SIZE];
 static uint8_t *g_ram = 0;
 static uint64_t g_ram_size = 0;
 static uint8_t g_tx_scratch[RV64_UART_TX_CAP];
+static uint8_t g_net_rx_scratch[RV64_NET_MAX_FRAME];
 
 static uint32_t align_up(uint32_t val, uint32_t align) {
     return (val + align - 1u) & ~(align - 1u);
@@ -84,6 +88,28 @@ void emu_disk_attach_slot(uint32_t slot, uint32_t sectors_lo, uint32_t sectors_h
 WASM_EXPORT("emu_disk_attach")
 void emu_disk_attach(uint32_t sectors_lo, uint32_t sectors_hi, int read_only) {
     emu_disk_attach_slot(0u, sectors_lo, sectors_hi, read_only);
+}
+
+static void wasm_net_tx(void *ud, const uint8_t *frame, uint32_t len) {
+    (void)ud;
+    host_net_tx((uint32_t)(uintptr_t)frame, len);
+}
+
+WASM_EXPORT("emu_net_attach")
+void emu_net_attach(int enabled) {
+    if (enabled) {
+        rv64_attach_net(&g_cpu, NULL, wasm_net_tx, NULL);
+    } else {
+        rv64_attach_net(&g_cpu, NULL, NULL, NULL);
+    }
+}
+
+WASM_EXPORT("emu_net_rx_ptr")
+uint32_t emu_net_rx_ptr(void) { return (uint32_t)(uintptr_t)g_net_rx_scratch; }
+
+WASM_EXPORT("emu_net_push_rx")
+int emu_net_push_rx(uint32_t len) {
+    return rv64_net_push_rx(&g_cpu, g_net_rx_scratch, len) ? 1 : 0;
 }
 
 WASM_EXPORT("emu_ram_ptr")

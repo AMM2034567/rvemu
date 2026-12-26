@@ -550,6 +550,86 @@ static void test_dcache_fencei_and_tlb_gen(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_dcache_fencei_and_tlb_gen\n");
 }
 
+static uint8_t g_last_tx_frame[1600];
+static uint32_t g_last_tx_len = 0;
+static void capture_net_tx(void *ud, const uint8_t *frame, uint32_t len) {
+    (void)ud;
+    g_last_tx_len = len <= sizeof(g_last_tx_frame) ? len : (uint32_t)sizeof(g_last_tx_frame);
+    memcpy(g_last_tx_frame, frame, g_last_tx_len);
+}
+
+static void test_virtio_net_and_plic(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    g_last_tx_len = 0;
+    rv64_attach_net(&cpu, NULL, capture_net_tx, NULL);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    const uint64_t net = RV64_VIRTIO_NET_BASE;
+    uint64_t v = 0;
+    CHECK(rv64_phys_read(&cpu, net + 0x000, 4, &v) && v == 0x74726976u, "net magic");
+    CHECK(rv64_phys_read(&cpu, net + 0x004, 4, &v) && v == 2u, "net v2");
+    CHECK(rv64_phys_read(&cpu, net + 0x008, 4, &v) && v == 1u, "net dev id=1");
+    CHECK(rv64_phys_read(&cpu, net + 0x100, 1, &v) && v == 0x52u, "net mac[0]");
+    CHECK(rv64_phys_read(&cpu, net + 0x105, 1, &v) && v == 0x56u, "net mac[5]");
+    CHECK(rv64_phys_read(&cpu, net + 0x106, 2, &v) && v == 1u, "net link up");
+
+    /* Enable PLIC IRQ 3 for S-mode */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 3 * 4, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x002080, 4, 1u << 3);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201000, 4, 0);
+
+    /* Configure RX queue 0 */
+    const uint64_t rx_desc = 0x80060000ull, rx_avail = 0x80061000ull, rx_used = 0x80062000ull, rx_buf = 0x80063000ull;
+    rv64_phys_write(&cpu, net + 0x030, 4, 0);
+    rv64_phys_write(&cpu, net + 0x038, 4, 16);
+    rv64_phys_write(&cpu, net + 0x080, 4, (uint32_t)rx_desc);
+    rv64_phys_write(&cpu, net + 0x090, 4, (uint32_t)rx_avail);
+    rv64_phys_write(&cpu, net + 0x0A0, 4, (uint32_t)rx_used);
+    rv64_phys_write(&cpu, net + 0x044, 4, 1);
+
+    rv64_phys_write(&cpu, rx_desc + 0, 8, rx_buf);
+    rv64_phys_write(&cpu, rx_desc + 8, 4, 1536);
+    rv64_phys_write(&cpu, rx_desc + 12, 2, 2); /* WRITE */
+    rv64_phys_write(&cpu, rx_avail + 4, 2, 0);
+    rv64_phys_write(&cpu, rx_avail + 2, 2, 1);
+
+    /* Inject RX Ethernet frame */
+    uint8_t sample[60];
+    memset(sample, 0xAA, sizeof(sample));
+    sample[12] = 0x08; sample[13] = 0x06; /* ARP */
+    CHECK(rv64_net_push_rx(&cpu, sample, sizeof(sample)), "net push_rx OK");
+    CHECK(rv64_phys_read(&cpu, rx_used + 2, 2, &v) && v == 1u, "net rx used idx=1");
+    CHECK(rv64_phys_read(&cpu, rx_buf + 10, 2, &v) && v == 1u, "net hdr num_buffers=1");
+    CHECK(memcmp(rv64_ram_ptr(&cpu, rx_buf + 12, sizeof(sample)), sample, sizeof(sample)) == 0, "net rx payload");
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == 3u, "net raised IRQ 3");
+    rv64_phys_write(&cpu, net + 0x064, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 3);
+
+    /* Configure TX queue 1 */
+    const uint64_t tx_desc = 0x80070000ull, tx_avail = 0x80071000ull, tx_used = 0x80072000ull, tx_buf = 0x80073000ull;
+    rv64_phys_write(&cpu, net + 0x030, 4, 1);
+    rv64_phys_write(&cpu, net + 0x038, 4, 16);
+    rv64_phys_write(&cpu, net + 0x080, 4, (uint32_t)tx_desc);
+    rv64_phys_write(&cpu, net + 0x090, 4, (uint32_t)tx_avail);
+    rv64_phys_write(&cpu, net + 0x0A0, 4, (uint32_t)tx_used);
+    rv64_phys_write(&cpu, net + 0x044, 4, 1);
+
+    uint8_t *txp = rv64_ram_ptr(&cpu, tx_buf, 12 + 42);
+    memset(txp, 0, 12);
+    for (int i = 0; i < 42; ++i) txp[12 + i] = (uint8_t)(0x20 + i);
+    rv64_phys_write(&cpu, tx_desc + 0, 8, tx_buf);
+    rv64_phys_write(&cpu, tx_desc + 8, 4, 12 + 42);
+    rv64_phys_write(&cpu, tx_desc + 12, 2, 0);
+    rv64_phys_write(&cpu, tx_avail + 4, 2, 0);
+    rv64_phys_write(&cpu, tx_avail + 2, 2, 1);
+    rv64_phys_write(&cpu, net + 0x050, 4, 1); /* notify queue 1 (TX) */
+
+    CHECK(g_last_tx_len == 42u && g_last_tx_frame[0] == 0x20u && g_last_tx_frame[41] == (uint8_t)(0x20 + 41), "net tx frame");
+    CHECK(rv64_phys_read(&cpu, tx_used + 2, 2, &v) && v == 1u, "net tx used idx=1");
+    printf("PASS: test_virtio_net_and_plic\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -561,6 +641,7 @@ int main(void) {
     test_sv39_mmu(ram, ram_size);
     test_virtio_blk_and_plic(ram, ram_size);
     test_dual_virtio_blk_and_plic(ram, ram_size);
+    test_virtio_net_and_plic(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
     test_dcache_fencei_and_tlb_gen(ram, ram_size);
 
