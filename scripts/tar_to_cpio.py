@@ -111,6 +111,10 @@ def main() -> None:
         ino += 1
         # End-of-archive trailer
         write_newc_entry(out, "TRAILER!!!", 0, b"", 0)
+        if args.uncompressed:
+            rem = out.tell() % 512
+            if rem:
+                out.write(b"\x00" * (512 - rem))
 
     print(f"Wrote {args.output} ({os.path.getsize(args.output)} bytes, {ino - 1} entries)")
 

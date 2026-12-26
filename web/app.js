@@ -399,6 +399,8 @@ function refreshCustomStatus(mode = "Ready") {
   }
   if (parts.length > 0) {
     setFileBannerParts(parts, mode === "Running" ? "" : " — click Boot Custom to run.");
+  } else if (selectedArch === "rv64") {
+    fileInfo.textContent = "RV64GC selected — load Image, DTB, and optional Disk (.img / .cpio), then click Boot Custom.";
   }
 }
 
@@ -408,7 +410,7 @@ async function handleFile(file, kind) {
   if (kind === "dtb" || (!kind && lower.endsWith(".dtb"))) {
     customDtb = buf;
     customDtbName = file.name;
-  } else if (kind === "disk" || (!kind && /\.(img|ext2|ext4|raw|iso)$/.test(lower))) {
+  } else if (kind === "disk" || (!kind && /\.(img|ext2|ext4|raw|iso|cpio)$/.test(lower))) {
     customDisk = buf;
     customDiskName = file.name;
   } else if (kind === "bios") {

@@ -298,8 +298,8 @@ function loadAndReset() {
       dtbAddr = (RV64_RAM_BASE + offset) >>> 0;
     }
 
-    if (baseDisk && baseDisk.byteLength >= SECTOR_SIZE) {
-      const sectors = Math.floor(baseDisk.byteLength / SECTOR_SIZE);
+    if (baseDisk && baseDisk.byteLength > 0) {
+      const sectors = Math.ceil(baseDisk.byteLength / SECTOR_SIZE);
       wasm.emu_disk_attach(sectors >>> 0, Math.floor(sectors / 4294967296) >>> 0, 0);
     } else {
       wasm.emu_disk_attach(0, 0, 0);
@@ -414,8 +414,15 @@ self.onmessage = async (ev) => {
       savedRamMb = msg.ramMb || (arch === "rv64" ? 128 : 64);
 
       if (msg.disk) {
-        baseDisk = new Uint8Array(msg.disk);
-        diskKey = computeDiskKey(msg.diskName, baseDisk);
+        const rawDisk = new Uint8Array(msg.disk);
+        diskKey = computeDiskKey(msg.diskName, rawDisk);
+        const rem = rawDisk.byteLength % SECTOR_SIZE;
+        if (rem !== 0) {
+          baseDisk = new Uint8Array(rawDisk.byteLength + (SECTOR_SIZE - rem));
+          baseDisk.set(rawDisk, 0);
+        } else {
+          baseDisk = rawDisk;
+        }
         await loadCowFromDb(diskKey);
         if (cowSectors.size > 0) {
           self.postMessage({
