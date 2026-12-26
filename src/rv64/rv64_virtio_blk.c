@@ -77,17 +77,25 @@ static inline void wr_le32(uint8_t *p, uint32_t v) {
     p[3] = (uint8_t)((v >> 24) & 0xFFu);
 }
 
-void rv64_virtio_blk_reset(rv64_state_t *cpu) {
-    bool attached = cpu->blk.attached;
-    rv64_blk_backend_t backend = cpu->blk.backend;
-    rv64_memzero(&cpu->blk, sizeof(cpu->blk));
-    cpu->blk.attached = attached;
-    cpu->blk.backend = backend;
-    rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_BLK, false);
+void rv64_virtio_blk_reset(rv64_state_t *cpu, uint32_t slot) {
+    if (slot >= RV64_MAX_VIRTIO_BLK) return;
+    rv64_virtio_blk_t *v = &cpu->blk[slot];
+    bool attached = v->attached;
+    rv64_blk_backend_t backend = v->backend;
+    rv64_memzero(v, sizeof(*v));
+    v->attached = attached;
+    v->backend = backend;
+    rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_BLK + slot, false);
 }
 
-static void virtio_blk_process_chain(rv64_state_t *cpu, uint16_t head) {
-    rv64_virtio_blk_t *v = &cpu->blk;
+void rv64_virtio_blk_reset_all(rv64_state_t *cpu) {
+    for (uint32_t slot = 0; slot < RV64_MAX_VIRTIO_BLK; ++slot) {
+        rv64_virtio_blk_reset(cpu, slot);
+    }
+}
+
+static void virtio_blk_process_chain(rv64_state_t *cpu, uint32_t slot, uint16_t head) {
+    rv64_virtio_blk_t *v = &cpu->blk[slot];
     if (!v->attached || v->queue_num == 0) {
         return;
     }
@@ -190,7 +198,10 @@ static void virtio_blk_process_chain(rv64_state_t *cpu, uint16_t head) {
             resp_status = VIRTIO_BLK_S_IOERR;
         }
     } else if (req_type == VIRTIO_BLK_T_GET_ID) {
-        static const char dev_id[20] = "rv64emu-blk0";
+        char dev_id[20];
+        rv64_memzero(dev_id, sizeof(dev_id));
+        rv64_memcpy(dev_id, "rv64emu-blk", 11);
+        dev_id[11] = (char)('0' + slot);
         if (nbufs >= 3) {
             uint32_t ncopy = bufs_len[1] < 20u ? bufs_len[1] : 20u;
             uint8_t *dst = rv64_ram_ptr(cpu, bufs_addr[1], ncopy);
@@ -209,16 +220,16 @@ static void virtio_blk_process_chain(rv64_state_t *cpu, uint16_t head) {
     uint8_t *used_hdr = rv64_ram_ptr(cpu, v->queue_device, 4);
     if (!used_hdr) return;
     uint16_t used_idx = rd_le16(used_hdr + 2);
-    uint32_t slot = (uint32_t)(used_idx % qnum);
-    uint8_t *elem = rv64_ram_ptr(cpu, v->queue_device + 4ull + (uint64_t)slot * 8ull, 8);
+    uint32_t ring_slot = (uint32_t)(used_idx % qnum);
+    uint8_t *elem = rv64_ram_ptr(cpu, v->queue_device + 4ull + (uint64_t)ring_slot * 8ull, 8);
     if (!elem) return;
     wr_le32(elem + 0, (uint32_t)head);
     wr_le32(elem + 4, total_written);
     wr_le16(used_hdr + 2, (uint16_t)(used_idx + 1u));
 }
 
-static void virtio_blk_notify(rv64_state_t *cpu) {
-    rv64_virtio_blk_t *v = &cpu->blk;
+static void virtio_blk_notify(rv64_state_t *cpu, uint32_t slot) {
+    rv64_virtio_blk_t *v = &cpu->blk[slot];
     if (!v->attached || !v->queue_ready || v->queue_num == 0) {
         return;
     }
@@ -229,23 +240,24 @@ static void virtio_blk_notify(rv64_state_t *cpu) {
 
     bool processed = false;
     while (v->last_avail_idx != avail_idx) {
-        uint32_t slot = (uint32_t)(v->last_avail_idx % v->queue_num);
-        const uint8_t *ring_ent = rv64_ram_ptr(cpu, v->queue_driver + 4ull + (uint64_t)slot * 2ull, 2);
+        uint32_t ring_slot = (uint32_t)(v->last_avail_idx % v->queue_num);
+        const uint8_t *ring_ent = rv64_ram_ptr(cpu, v->queue_driver + 4ull + (uint64_t)ring_slot * 2ull, 2);
         if (!ring_ent) break;
         uint16_t head = rd_le16(ring_ent);
-        virtio_blk_process_chain(cpu, head);
+        virtio_blk_process_chain(cpu, slot, head);
         v->last_avail_idx++;
         processed = true;
     }
 
     if (processed) {
         v->interrupt_status |= 1u;
-        rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_BLK, true);
+        rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_BLK + slot, true);
     }
 }
 
-uint32_t rv64_virtio_blk_read(rv64_state_t *cpu, uint32_t offset, uint32_t size) {
-    const rv64_virtio_blk_t *v = &cpu->blk;
+uint32_t rv64_virtio_blk_read(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size) {
+    if (slot >= RV64_MAX_VIRTIO_BLK) return 0;
+    const rv64_virtio_blk_t *v = &cpu->blk[slot];
     if (!v->attached) {
         return 0;
     }
@@ -288,9 +300,10 @@ uint32_t rv64_virtio_blk_read(rv64_state_t *cpu, uint32_t offset, uint32_t size)
     }
 }
 
-void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, uint32_t val) {
+void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size, uint32_t val) {
     (void)size;
-    rv64_virtio_blk_t *v = &cpu->blk;
+    if (slot >= RV64_MAX_VIRTIO_BLK) return;
+    rv64_virtio_blk_t *v = &cpu->blk[slot];
     if (!v->attached) {
         return;
     }
@@ -325,18 +338,18 @@ void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, ui
         break;
     case VIRTIO_MMIO_QUEUE_NOTIFY:
         if (val == 0) {
-            virtio_blk_notify(cpu);
+            virtio_blk_notify(cpu, slot);
         }
         break;
     case VIRTIO_MMIO_INTERRUPT_ACK:
         v->interrupt_status &= ~val;
         if (v->interrupt_status == 0) {
-            rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_BLK, false);
+            rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_BLK + slot, false);
         }
         break;
     case VIRTIO_MMIO_STATUS:
         if (val == 0) {
-            rv64_virtio_blk_reset(cpu);
+            rv64_virtio_blk_reset(cpu, slot);
         } else {
             v->status = val;
         }

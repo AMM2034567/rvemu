@@ -6,12 +6,12 @@ extern unsigned char __heap_base;
 #define WASM_IMPORT(mod, name) __attribute__((import_module(mod), import_name(name)))
 #define WASM_PAGE_SIZE 65536u
 
-/* JS host callbacks backing virtio-blk (in-memory Uint8Array + CoW sector overlay) */
+/* JS host callbacks backing dual virtio-blk slots (0=/dev/vda, 1=/dev/vdb) */
 WASM_IMPORT("env", "host_blk_read")
-extern int host_blk_read(uint32_t sector_lo, uint32_t sector_hi, uint32_t dst_ptr, uint32_t count);
+extern int host_blk_read(uint32_t slot, uint32_t sector_lo, uint32_t sector_hi, uint32_t dst_ptr, uint32_t count);
 
 WASM_IMPORT("env", "host_blk_write")
-extern int host_blk_write(uint32_t sector_lo, uint32_t sector_hi, uint32_t src_ptr, uint32_t count);
+extern int host_blk_write(uint32_t slot, uint32_t sector_lo, uint32_t sector_hi, uint32_t src_ptr, uint32_t count);
 
 static rv64_state_t g_cpu;
 static uint8_t *g_ram = 0;
@@ -23,14 +23,14 @@ static uint32_t align_up(uint32_t val, uint32_t align) {
 }
 
 static bool wasm_blk_read(void *ud, uint64_t sector, uint8_t *buf, uint32_t count) {
-    (void)ud;
-    return host_blk_read((uint32_t)sector, (uint32_t)(sector >> 32),
+    uint32_t slot = (uint32_t)(uintptr_t)ud;
+    return host_blk_read(slot, (uint32_t)sector, (uint32_t)(sector >> 32),
                          (uint32_t)(uintptr_t)buf, count) != 0;
 }
 
 static bool wasm_blk_write(void *ud, uint64_t sector, const uint8_t *buf, uint32_t count) {
-    (void)ud;
-    return host_blk_write((uint32_t)sector, (uint32_t)(sector >> 32),
+    uint32_t slot = (uint32_t)(uintptr_t)ud;
+    return host_blk_write(slot, (uint32_t)sector, (uint32_t)(sector >> 32),
                           (uint32_t)(uintptr_t)buf, count) != 0;
 }
 
@@ -60,22 +60,28 @@ int emu_init(uint32_t ram_size_bytes) {
     return 1;
 }
 
-WASM_EXPORT("emu_disk_attach")
-void emu_disk_attach(uint32_t sectors_lo, uint32_t sectors_hi, int read_only) {
+WASM_EXPORT("emu_disk_attach_slot")
+void emu_disk_attach_slot(uint32_t slot, uint32_t sectors_lo, uint32_t sectors_hi, int read_only) {
+    if (slot >= RV64_MAX_VIRTIO_BLK) return;
     uint64_t sectors = (uint64_t)sectors_lo | ((uint64_t)sectors_hi << 32);
     if (sectors == 0) {
-        rv64_attach_blk(&g_cpu, NULL);
+        rv64_attach_blk_slot(&g_cpu, slot, NULL);
         return;
     }
     rv64_blk_backend_t be = {
         .capacity_sectors = sectors,
         .read_only = read_only != 0,
-        .userdata = NULL,
+        .userdata = (void *)(uintptr_t)slot,
         .read = wasm_blk_read,
         .write = wasm_blk_write,
         .flush = wasm_blk_flush,
     };
-    rv64_attach_blk(&g_cpu, &be);
+    rv64_attach_blk_slot(&g_cpu, slot, &be);
+}
+
+WASM_EXPORT("emu_disk_attach")
+void emu_disk_attach(uint32_t sectors_lo, uint32_t sectors_hi, int read_only) {
+    emu_disk_attach_slot(0u, sectors_lo, sectors_hi, read_only);
 }
 
 WASM_EXPORT("emu_ram_ptr")

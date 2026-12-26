@@ -58,6 +58,12 @@
           <option value="256">256 MiB RAM</option>
           <option value="512">512 MiB RAM</option>
         </select>
+        <select id="vdisk-select" class="select hidden" aria-label="Persistent virtual disk (/dev/vdb)" title="Sparse writable virtio-blk disk (/dev/vdb) persisted in IndexedDB">
+          <option value="0">No vdb</option>
+          <option value="64" selected>vdb 64 MiB</option>
+          <option value="128">vdb 128 MiB</option>
+          <option value="256">vdb 256 MiB</option>
+        </select>
         <button id="btn-boot-custom" class="btn" type="button" disabled>Boot Custom</button>
       </div>
       <div class="toolbar-group">
@@ -82,8 +88,8 @@
     </footer>
   </div>
 
-  <script src="dtb.js?v=3"></script>
+  <script src="dtb.js?v=6"></script>
   <script src="iso.js?v=4"></script>
-  <script src="app.js?v=5"></script>
+  <script src="app.js?v=6"></script>
 </body>
 </html>

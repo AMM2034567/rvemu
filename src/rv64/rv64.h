@@ -20,10 +20,12 @@ extern "C" {
 #define RV64_UART_SIZE       0x00000100ull
 #define RV64_VIRTIO_BLK_BASE 0x10001000ull
 #define RV64_VIRTIO_BLK_SIZE 0x00001000ull
+#define RV64_MAX_VIRTIO_BLK  2u
 #define RV64_RAM_BASE        0x80000000ull
 
 /* PLIC interrupt source IDs */
 #define RV64_IRQ_VIRTIO_BLK  1u
+#define RV64_IRQ_VIRTIO_BLK2 2u
 #define RV64_IRQ_UART        10u
 #define RV64_PLIC_NUM_IRQS   32u
 
@@ -253,7 +255,7 @@ typedef struct rv64_state {
     /* Peripherals */
     rv64_plic_t plic;
     rv64_uart_t uart;
-    rv64_virtio_blk_t blk;
+    rv64_virtio_blk_t blk[RV64_MAX_VIRTIO_BLK];
 
     /* Status / fault reporting */
     rv64_status_t status;
@@ -279,6 +281,7 @@ void rv64_init(rv64_state_t *cpu, uint8_t *ram, uint64_t ram_size, uint64_t ram_
 void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool use_builtin_sbi);
 void rv64_set_uart_tx_callback(rv64_state_t *cpu, rv64_uart_tx_cb cb, void *userdata);
 void rv64_attach_blk(rv64_state_t *cpu, const rv64_blk_backend_t *backend);
+void rv64_attach_blk_slot(rv64_state_t *cpu, uint32_t slot, const rv64_blk_backend_t *backend);
 bool rv64_uart_push_rx(rv64_state_t *cpu, uint8_t ch);
 uint32_t rv64_uart_pop_tx(rv64_state_t *cpu, uint8_t *out, uint32_t max_len);
 void rv64_advance_timer(rv64_state_t *cpu, uint64_t elapsed_ticks);
@@ -313,9 +316,10 @@ uint32_t rv64_uart_read(rv64_state_t *cpu, uint32_t offset);
 void rv64_uart_write(rv64_state_t *cpu, uint32_t offset, uint8_t val);
 
 /* Internal Virtio-MMIO v2 blk interface */
-void rv64_virtio_blk_reset(rv64_state_t *cpu);
-uint32_t rv64_virtio_blk_read(rv64_state_t *cpu, uint32_t offset, uint32_t size);
-void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, uint32_t val);
+void rv64_virtio_blk_reset(rv64_state_t *cpu, uint32_t slot);
+void rv64_virtio_blk_reset_all(rv64_state_t *cpu);
+uint32_t rv64_virtio_blk_read(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size);
+void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size, uint32_t val);
 
 /* Internal built-in SBI handler */
 void rv64_sbi_handle_ecall(rv64_state_t *cpu);

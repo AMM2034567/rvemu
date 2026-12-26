@@ -38,6 +38,7 @@ const MAX_CACHED_CHUNKS = 32;  // 4 MiB max read cache
 let baseDisk = null;
 let baseDiskFile = null;
 let baseDiskSize = 0; // Padded to multiple of SECTOR_SIZE
+let vdaReadOnly = false;
 let diskReader = null;
 let diskChunkCache = new Map();
 let diskReadErrorLogged = false;
@@ -47,6 +48,15 @@ let pendingFlush = new Set();
 let flushTimer = null;
 let idbPromise = null;
 let persistState = "off"; // "off" | "saving" | "saved" | "error"
+
+/* Slot 1 (/dev/vdb): sparse writable virtual disk backed by IndexedDB (0 RAM for unwritten sectors) */
+let vdbSizeBytes = 0;
+let vdbKey = null;
+let vdbSectors = new Map();
+let vdbPendingFlush = new Set();
+let vdbPendingDelete = new Set();
+let vdbFlushTimer = null;
+let vdbPersistState = "off"; // "off" | "saving" | "saved" | "error"
 
 const IDB_NAME = "rvemu-cow-v1";
 const IDB_STORE = "sectors";
@@ -226,12 +236,138 @@ async function clearCowOverlay() {
   sendStats(running ? "running" : "halted");
 }
 
+function isAllZeroSector(bytes) {
+  for (let i = 0; i < bytes.byteLength; i++) {
+    if (bytes[i] !== 0) return false;
+  }
+  return true;
+}
+
+async function loadVdbFromDb(key) {
+  vdbSectors.clear();
+  vdbPendingFlush.clear();
+  vdbPendingDelete.clear();
+  if (vdbFlushTimer) { clearTimeout(vdbFlushTimer); vdbFlushTimer = null; }
+  if (!key) {
+    vdbPersistState = "off";
+    return;
+  }
+  try {
+    const db = await openCowDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readonly");
+      const store = tx.objectStore(IDB_STORE);
+      const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
+      const req = store.openCursor(range);
+      req.onsuccess = () => {
+        const cur = req.result;
+        if (cur) {
+          const rec = cur.value;
+          vdbSectors.set(rec.sector, new Uint8Array(rec.data));
+          cur.continue();
+        }
+      };
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    vdbPersistState = "saved";
+  } catch (err) {
+    vdbPersistState = "error";
+    self.postMessage({ type: "tx", text: `\x1b[33m[vdb] IndexedDB unavailable (${err.message}); using memory only\x1b[0m\r\n` });
+  }
+}
+
+async function flushVdbToDb() {
+  if (vdbFlushTimer) { clearTimeout(vdbFlushTimer); vdbFlushTimer = null; }
+  if (!vdbKey || (vdbPendingFlush.size === 0 && vdbPendingDelete.size === 0) || vdbPersistState === "error") return;
+
+  const writes = Array.from(vdbPendingFlush);
+  const deletes = Array.from(vdbPendingDelete);
+  vdbPendingFlush.clear();
+  vdbPendingDelete.clear();
+  vdbPersistState = "saving";
+  const key = vdbKey;
+
+  try {
+    const db = await openCowDb();
+    await new Promise((resolve, reject) => {
+      const tx = db.transaction(IDB_STORE, "readwrite");
+      const store = tx.objectStore(IDB_STORE);
+      for (const sec of deletes) {
+        if (!vdbSectors.has(sec)) {
+          store.delete([key, sec]);
+        }
+      }
+      for (const sec of writes) {
+        const data = vdbSectors.get(sec);
+        if (data) {
+          store.put({ disk: key, sector: sec, data: data.slice(0) });
+        }
+      }
+      tx.oncomplete = () => resolve();
+      tx.onerror = () => reject(tx.error);
+    });
+    vdbPersistState = (vdbPendingFlush.size > 0 || vdbPendingDelete.size > 0) ? "saving" : "saved";
+  } catch {
+    vdbPersistState = "error";
+  }
+  sendStats(running ? "running" : "halted");
+}
+
+function scheduleVdbFlush() {
+  if (!vdbKey || vdbPersistState === "error") return;
+  vdbPersistState = "saving";
+  if (vdbFlushTimer) return;
+  vdbFlushTimer = setTimeout(() => { flushVdbToDb(); }, 120);
+}
+
+async function wipeVdbOverlay() {
+  if (vdbFlushTimer) { clearTimeout(vdbFlushTimer); vdbFlushTimer = null; }
+  vdbPendingFlush.clear();
+  vdbPendingDelete.clear();
+  vdbSectors.clear();
+  if (vdbKey && vdbPersistState !== "error") {
+    const key = vdbKey;
+    try {
+      const db = await openCowDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
+        tx.objectStore(IDB_STORE).delete(range);
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      vdbPersistState = "saved";
+    } catch {
+      vdbPersistState = "error";
+    }
+  }
+  sendStats(running ? "running" : "halted");
+}
+
 const decoder = new TextDecoder("utf-8", { fatal: false });
 
-function hostBlkRead(secLo, secHi, dstPtr, count) {
-  if (baseDiskSize === 0 || !wasm64) return 0;
+function hostBlkRead(slot, secLo, secHi, dstPtr, count) {
+  if (!wasm64) return 0;
   const startSector = secHi * 4294967296 + (secLo >>> 0);
   const mem = new Uint8Array(wasm64.memory.buffer, dstPtr, count * SECTOR_SIZE);
+
+  if (slot === 1) {
+    if (vdbSizeBytes === 0) return 0;
+    for (let i = 0; i < count; i++) {
+      const s = startSector + i;
+      if ((s + 1) * SECTOR_SIZE > vdbSizeBytes) return 0;
+      const stored = vdbSectors.get(s);
+      if (stored) {
+        mem.set(stored, i * SECTOR_SIZE);
+      } else {
+        mem.fill(0, i * SECTOR_SIZE, (i + 1) * SECTOR_SIZE);
+      }
+    }
+    return 1;
+  }
+
+  if (slot !== 0 || baseDiskSize === 0) return 0;
   for (let i = 0; i < count; i++) {
     const s = startSector + i;
     const dirty = cowSectors.get(s);
@@ -265,10 +401,39 @@ function hostBlkRead(secLo, secHi, dstPtr, count) {
   return 1;
 }
 
-function hostBlkWrite(secLo, secHi, srcPtr, count) {
-  if (baseDiskSize === 0 || !wasm64) return 0;
+function hostBlkWrite(slot, secLo, secHi, srcPtr, count) {
+  if (!wasm64) return 0;
   const startSector = secHi * 4294967296 + (secLo >>> 0);
   const mem = new Uint8Array(wasm64.memory.buffer, srcPtr, count * SECTOR_SIZE);
+
+  if (slot === 1) {
+    if (vdbSizeBytes === 0) return 0;
+    for (let i = 0; i < count; i++) {
+      const s = startSector + i;
+      if ((s + 1) * SECTOR_SIZE > vdbSizeBytes) return 0;
+      const slice = mem.subarray(i * SECTOR_SIZE, (i + 1) * SECTOR_SIZE);
+      if (isAllZeroSector(slice)) {
+        if (vdbSectors.has(s)) {
+          vdbSectors.delete(s);
+          vdbPendingFlush.delete(s);
+          vdbPendingDelete.add(s);
+        }
+      } else {
+        let copy = vdbSectors.get(s);
+        if (!copy) {
+          copy = new Uint8Array(SECTOR_SIZE);
+          vdbSectors.set(s, copy);
+        }
+        copy.set(slice);
+        vdbPendingDelete.delete(s);
+        vdbPendingFlush.add(s);
+      }
+    }
+    scheduleVdbFlush();
+    return 1;
+  }
+
+  if (slot !== 0 || baseDiskSize === 0 || vdaReadOnly) return 0;
   for (let i = 0; i < count; i++) {
     const s = startSector + i;
     if ((s + 1) * SECTOR_SIZE > baseDiskSize) return 0;
@@ -287,7 +452,7 @@ function hostBlkWrite(secLo, secHi, srcPtr, count) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm");
+      const resp = await fetch("rv64emu.wasm?v=6");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -389,9 +554,16 @@ function loadAndReset() {
 
     if (baseDiskSize > 0) {
       const sectors = baseDiskSize / SECTOR_SIZE;
-      wasm.emu_disk_attach(sectors >>> 0, Math.floor(sectors / 4294967296) >>> 0, 0);
+      wasm.emu_disk_attach_slot(0, sectors >>> 0, Math.floor(sectors / 4294967296) >>> 0, vdaReadOnly ? 1 : 0);
     } else {
-      wasm.emu_disk_attach(0, 0, 0);
+      wasm.emu_disk_attach_slot(0, 0, 0, 0);
+    }
+
+    if (vdbSizeBytes > 0) {
+      const sectors2 = vdbSizeBytes / SECTOR_SIZE;
+      wasm.emu_disk_attach_slot(1, sectors2 >>> 0, Math.floor(sectors2 / 4294967296) >>> 0, 0);
+    } else {
+      wasm.emu_disk_attach_slot(1, 0, 0, 0);
     }
 
     const startPc = (savedBios && savedBios.byteLength > 0)
@@ -427,6 +599,9 @@ function sendStats(statusLabel) {
     mips,
     cowDirty: cowSectors.size,
     cowPersist: persistState,
+    vdbDirty: vdbSectors.size,
+    vdbPersist: vdbPersistState,
+    vdbEnabled: vdbSizeBytes > 0,
   });
 }
 
@@ -453,6 +628,7 @@ function tick() {
   if (status === STATUS_POWEROFF) {
     running = false;
     flushCowToDb();
+    flushVdbToDb();
     self.postMessage({ type: "tx", text: `\r\n\x1b[33m[${arch}emu] guest requested poweroff\x1b[0m\r\n` });
     sendStats("halted");
     return;
@@ -460,6 +636,7 @@ function tick() {
 
   if (status === STATUS_REBOOT) {
     flushCowToDb();
+    flushVdbToDb();
     self.postMessage({ type: "tx", text: `\r\n\x1b[36m[${arch}emu] guest requested reboot\x1b[0m\r\n` });
     if (isoLazyMode) {
       running = false;
@@ -517,6 +694,7 @@ self.onmessage = async (ev) => {
         baseDisk = null;
         baseDiskFile = msg.diskFile;
         baseDiskSize = Math.ceil(msg.diskFile.size / SECTOR_SIZE) * SECTOR_SIZE;
+        vdaReadOnly = Boolean(msg.diskReadOnly);
         diskChunkCache.clear();
         diskReadErrorLogged = false;
         diskKey = computeDiskKeyFromFile(msg.diskName || msg.diskFile.name, msg.diskFile);
@@ -530,6 +708,7 @@ self.onmessage = async (ev) => {
       } else if (msg.disk) {
         const rawDisk = new Uint8Array(msg.disk);
         baseDiskFile = null;
+        vdaReadOnly = Boolean(msg.diskReadOnly);
         diskChunkCache.clear();
         diskReadErrorLogged = false;
         diskKey = computeDiskKey(msg.diskName, rawDisk);
@@ -552,12 +731,38 @@ self.onmessage = async (ev) => {
         baseDisk = null;
         baseDiskFile = null;
         baseDiskSize = 0;
+        vdaReadOnly = false;
         diskChunkCache.clear();
         diskReadErrorLogged = false;
         diskKey = null;
         cowSectors.clear();
         pendingFlush.clear();
         persistState = "off";
+      }
+
+      if (arch === "rv64" && msg.vdbMb > 0) {
+        const nextBytes = msg.vdbMb * 1024 * 1024;
+        const nextKey = `vdb:default:${msg.vdbMb}m`;
+        if (nextKey !== vdbKey || nextBytes !== vdbSizeBytes) {
+          await flushVdbToDb();
+          vdbSizeBytes = nextBytes;
+          vdbKey = nextKey;
+          await loadVdbFromDb(vdbKey);
+        }
+        if (vdbSectors.size > 0) {
+          self.postMessage({
+            type: "tx",
+            text: `\x1b[32m[vdb] Restored ${vdbSectors.size} sparse sectors (${(vdbSectors.size * 512 / 1024).toFixed(1)} KiB) from IndexedDB\x1b[0m\r\n`,
+          });
+        }
+      } else {
+        await flushVdbToDb();
+        vdbSizeBytes = 0;
+        vdbKey = null;
+        vdbSectors.clear();
+        vdbPendingFlush.clear();
+        vdbPendingDelete.clear();
+        vdbPersistState = "off";
       }
 
       loadAndReset();
@@ -577,6 +782,7 @@ self.onmessage = async (ev) => {
         running = false;
         if (loopTimer) clearTimeout(loopTimer);
         await flushCowToDb();
+        await flushVdbToDb();
         self.postMessage({ type: "reboot_iso" });
         return;
       }
@@ -584,13 +790,17 @@ self.onmessage = async (ev) => {
       running = false;
       if (loopTimer) clearTimeout(loopTimer);
       await flushCowToDb();
+      await flushVdbToDb();
       loadAndReset();
       running = true;
       sendStats("running");
       loopTimer = setTimeout(tick, 0);
     } else if (msg.type === "clear_cow") {
       await clearCowOverlay();
-      self.postMessage({ type: "tx", text: "\r\n\x1b[33m[cow] Cleared persisted disk overlay\x1b[0m\r\n" });
+      self.postMessage({ type: "tx", text: "\r\n\x1b[33m[cow] Cleared persisted vda overlay\x1b[0m\r\n" });
+    } else if (msg.type === "wipe_vdb") {
+      await wipeVdbOverlay();
+      self.postMessage({ type: "tx", text: "\r\n\x1b[33m[vdb] Wiped sparse virtual disk\x1b[0m\r\n" });
     } else if (msg.type === "rx") {
       if (!wasm) return;
       const bytes = msg.bytes;

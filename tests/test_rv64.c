@@ -277,6 +277,123 @@ static void test_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_virtio_blk_and_plic\n");
 }
 
+static uint8_t g_disk2[16 * 512];
+static bool mem_blk2_read(void *ud, uint64_t sec, uint8_t *buf, uint32_t cnt) {
+    (void)ud; memcpy(buf, g_disk2 + sec * 512, cnt * 512); return true;
+}
+static bool mem_blk2_write(void *ud, uint64_t sec, const uint8_t *buf, uint32_t cnt) {
+    (void)ud; memcpy(g_disk2 + sec * 512, buf, cnt * 512); return true;
+}
+
+static void setup_blk_queue(rv64_state_t *cpu, uint64_t base, uint64_t desc_pa, uint64_t avail_pa, uint64_t used_pa) {
+    rv64_phys_write(cpu, base + 0x030, 4, 0);
+    rv64_phys_write(cpu, base + 0x038, 4, 16);
+    rv64_phys_write(cpu, base + 0x080, 4, (uint32_t)desc_pa);
+    rv64_phys_write(cpu, base + 0x090, 4, (uint32_t)avail_pa);
+    rv64_phys_write(cpu, base + 0x0A0, 4, (uint32_t)used_pa);
+    rv64_phys_write(cpu, base + 0x044, 4, 1);
+}
+
+static void submit_blk_req(rv64_state_t *cpu, uint64_t base, uint64_t desc_pa, uint64_t avail_pa,
+                           uint64_t hdr_pa, uint64_t data_pa, uint64_t status_pa,
+                           uint32_t type, uint64_t sector, uint32_t data_len, uint16_t data_flags,
+                           uint16_t avail_idx) {
+    rv64_phys_write(cpu, hdr_pa + 0, 4, type);
+    rv64_phys_write(cpu, hdr_pa + 8, 8, sector);
+    rv64_phys_write(cpu, desc_pa + 0, 8, hdr_pa);
+    rv64_phys_write(cpu, desc_pa + 8, 4, 16);
+    rv64_phys_write(cpu, desc_pa + 12, 2, 1);
+    rv64_phys_write(cpu, desc_pa + 14, 2, 1);
+    rv64_phys_write(cpu, desc_pa + 16, 8, data_pa);
+    rv64_phys_write(cpu, desc_pa + 24, 4, data_len);
+    rv64_phys_write(cpu, desc_pa + 28, 2, (uint16_t)(1u | data_flags));
+    rv64_phys_write(cpu, desc_pa + 30, 2, 2);
+    rv64_phys_write(cpu, desc_pa + 32, 8, status_pa);
+    rv64_phys_write(cpu, desc_pa + 40, 4, 1);
+    rv64_phys_write(cpu, desc_pa + 44, 2, 2);
+    rv64_phys_write(cpu, avail_pa + 4 + (uint64_t)(avail_idx % 16) * 2ull, 2, 0);
+    rv64_phys_write(cpu, avail_pa + 2, 2, (uint16_t)(avail_idx + 1u));
+    rv64_phys_write(cpu, base + 0x050, 4, 0);
+}
+
+static void test_dual_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    memset(g_disk, 0, sizeof(g_disk));
+    memset(g_disk2, 0, sizeof(g_disk2));
+    strcpy((char *)(g_disk + 0), "RO-ISO-SLOT0");
+
+    rv64_blk_backend_t be0 = {
+        .capacity_sectors = 8, .read_only = true, .userdata = NULL,
+        .read = mem_blk_read, .write = mem_blk_write, .flush = NULL,
+    };
+    rv64_blk_backend_t be1 = {
+        .capacity_sectors = 16, .read_only = false, .userdata = NULL,
+        .read = mem_blk2_read, .write = mem_blk2_write, .flush = NULL,
+    };
+    rv64_attach_blk_slot(&cpu, 0, &be0);
+    rv64_attach_blk_slot(&cpu, 1, &be1);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    const uint64_t blk0 = RV64_VIRTIO_BLK_BASE;
+    const uint64_t blk1 = RV64_VIRTIO_BLK_BASE + RV64_VIRTIO_BLK_SIZE;
+
+    /* Enable PLIC IRQs 1 and 2 for S-mode */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 1 * 4, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 2 * 4, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x002080, 4, (1u << 1) | (1u << 2));
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201000, 4, 0);
+
+    uint64_t v = 0;
+    CHECK(rv64_phys_read(&cpu, blk0 + 0x010, 4, &v) && (v & (1u << 5)) != 0, "slot0 reports RO");
+    CHECK(rv64_phys_read(&cpu, blk1 + 0x010, 4, &v) && (v & (1u << 5)) == 0, "slot1 reports RW");
+    CHECK(rv64_phys_read(&cpu, blk1 + 0x100, 4, &v) && v == 16u, "slot1 capacity=16");
+
+    setup_blk_queue(&cpu, blk0, 0x80040000ull, 0x80041000ull, 0x80042000ull);
+    setup_blk_queue(&cpu, blk1, 0x80050000ull, 0x80051000ull, 0x80052000ull);
+
+    /* Check GET_ID returns distinct serials */
+    submit_blk_req(&cpu, blk0, 0x80040000ull, 0x80041000ull, 0x80043000ull, 0x80044000ull, 0x80045000ull, 8, 0, 20, 2, 0);
+    CHECK(strncmp((char *)rv64_ram_ptr(&cpu, 0x80044000ull, 12), "rv64emu-blk0", 12) == 0, "slot0 serial");
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == 1u, "slot0 raised IRQ 1");
+    rv64_phys_write(&cpu, blk0 + 0x064, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 1);
+
+    /* Slot 0 rejects writes (RO) */
+    strcpy((char *)rv64_ram_ptr(&cpu, 0x80044000ull, 16), "BLOCKED");
+    submit_blk_req(&cpu, blk0, 0x80040000ull, 0x80041000ull, 0x80043000ull, 0x80044000ull, 0x80045000ull, 1, 0, 512, 0, 1);
+    CHECK(rv64_phys_read(&cpu, 0x80045000ull, 1, &v) && v == 1u, "slot0 write returns IOERR");
+    rv64_phys_write(&cpu, blk0 + 0x064, 4, 1);
+    rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 1);
+
+    /* Slot 1 GET_ID + RW roundtrip + IRQ 2 */
+    submit_blk_req(&cpu, blk1, 0x80050000ull, 0x80051000ull, 0x80053000ull, 0x80054000ull, 0x80055000ull, 8, 0, 20, 2, 0);
+    CHECK(strncmp((char *)rv64_ram_ptr(&cpu, 0x80054000ull, 12), "rv64emu-blk1", 12) == 0, "slot1 serial");
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == 2u, "slot1 raised IRQ 2");
+    rv64_phys_write(&cpu, blk1 + 0x064, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 2);
+
+    memset(rv64_ram_ptr(&cpu, 0x80054000ull, 512), 0, 512);
+    strcpy((char *)rv64_ram_ptr(&cpu, 0x80054000ull, 32), "PERSIST-VDB-OK");
+    submit_blk_req(&cpu, blk1, 0x80050000ull, 0x80051000ull, 0x80053000ull, 0x80054000ull, 0x80055000ull, 1, 3, 512, 0, 1);
+    CHECK(rv64_phys_read(&cpu, 0x80055000ull, 1, &v) && v == 0u, "slot1 write OK");
+    CHECK(strcmp((char *)(g_disk2 + 3 * 512), "PERSIST-VDB-OK") == 0, "slot1 write reached backend");
+    rv64_phys_write(&cpu, blk1 + 0x064, 4, 1);
+    rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 2);
+
+    memset(rv64_ram_ptr(&cpu, 0x80054000ull, 512), 0, 512);
+    submit_blk_req(&cpu, blk1, 0x80050000ull, 0x80051000ull, 0x80053000ull, 0x80054000ull, 0x80055000ull, 0, 3, 512, 2, 2);
+    CHECK(rv64_phys_read(&cpu, 0x80055000ull, 1, &v) && v == 0u, "slot1 read OK");
+    CHECK(strcmp((char *)rv64_ram_ptr(&cpu, 0x80054000ull, 32), "PERSIST-VDB-OK") == 0, "slot1 readback OK");
+    rv64_phys_write(&cpu, blk1 + 0x064, 4, 1);
+    rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 2);
+    CHECK((cpu.mip & RV64_MIP_SEIP) == 0, "SEIP cleared after dual blk tests");
+    printf("PASS: test_dual_virtio_blk_and_plic\n");
+}
+
 static void test_builtin_sbi_and_timer(uint8_t *ram, uint64_t ram_size) {
     rv64_state_t cpu;
     rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
@@ -373,6 +490,7 @@ int main(void) {
     test_rv64fd(ram, ram_size);
     test_sv39_mmu(ram, ram_size);
     test_virtio_blk_and_plic(ram, ram_size);
+    test_dual_virtio_blk_and_plic(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
 
     free(ram);

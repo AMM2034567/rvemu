@@ -30,6 +30,14 @@ const fileDiskInput = document.getElementById("file-disk");
 const fileBiosInput = document.getElementById("file-bios");
 const fileIsoInput = document.getElementById("file-iso");
 const ramSelect = document.getElementById("ram-select");
+const vdiskSelect = document.getElementById("vdisk-select");
+
+try {
+  const savedVdb = localStorage.getItem("rvemu-vdb-mb");
+  if (savedVdb !== null && ["0", "64", "128", "256"].includes(savedVdb)) {
+    vdiskSelect.value = savedVdb;
+  }
+} catch {}
 
 const encoder = new TextEncoder();
 
@@ -458,7 +466,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=5");
+const worker = new Worker("worker.js?v=6");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let customImage = null;
@@ -477,16 +485,17 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "31.0 KB C→Wasm · Sv39 + F/D + PLIC + virtio-blk"
+    ? "31.7 KB C→Wasm · Sv39 + F/D + PLIC + 2× virtio-blk"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
   btnClearCow.classList.toggle("hidden", !is64);
+  vdiskSelect.classList.toggle("hidden", !is64);
   metricCowWrap.classList.toggle("hidden", !is64);
   btnDemo.classList.toggle("hidden", is64);
   ramSelect.value = is64 ? "128" : "64";
   mmioFooter.textContent = is64
-    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · virtio-blk 0x10001000"
+    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · virtio-blk 0x10001000/2000"
     : "MMIO: UART 0x10000000 · CLINT 0x11000000 · Syscon 0x11100000 · RAM 0x80000000";
   refreshCustomStatus();
 }
@@ -530,11 +539,22 @@ worker.onmessage = (ev) => {
     metricMips.textContent = msg.mips.toFixed(1);
     metricInsn.textContent = formatCount(msg.instret);
     if (msg.arch === "rv64") {
-      const stateTag = msg.cowPersist === "saving" ? " · saving…"
-        : msg.cowPersist === "saved" ? " · saved"
-        : msg.cowPersist === "error" ? " · mem"
+      const pState = (msg.cowPersist === "saving" || msg.vdbPersist === "saving") ? "saving"
+        : (msg.cowPersist === "error" || msg.vdbPersist === "error") ? "error"
+        : (msg.cowPersist === "saved" || msg.vdbPersist === "saved") ? "saved"
+        : "off";
+      const stateTag = pState === "saving" ? " · saving…"
+        : pState === "saved" ? " · saved"
+        : pState === "error" ? " · mem"
         : "";
-      metricCow.textContent = `${msg.cowDirty} sec${stateTag}`;
+      if (msg.vdbEnabled) {
+        const vdbLabel = `vdb ${msg.vdbDirty}s`;
+        metricCow.textContent = msg.cowDirty > 0
+          ? `vda ${msg.cowDirty}s · ${vdbLabel}${stateTag}`
+          : `${vdbLabel}${stateTag}`;
+      } else {
+        metricCow.textContent = `${msg.cowDirty} sec${stateTag}`;
+      }
     }
   } else if (msg.type === "reboot_iso") {
     if (currentIsoFile) {
@@ -585,10 +605,12 @@ function bootCustom() {
   if (biosCopy) transfers.push(biosCopy);
   if (diskCopy) transfers.push(diskCopy);
 
+  const vdbMb = selectedArch === "rv64" ? (parseInt(vdiskSelect.value, 10) || 0) : 0;
   refreshCustomStatus("Running");
   writeTerminal(`Booting [${selectedArch.toUpperCase()}] ${customImageName} (${(imgCopy.byteLength / 1024).toFixed(1)} KiB)` +
     (dtbCopy ? ` + ${customDtbName}` : "") +
     (diskCopy ? ` + disk:${customDiskName} (CoW)` : "") +
+    (vdbMb > 0 ? ` + vdb:${vdbMb} MiB (sparse)` : "") +
     (biosCopy ? ` + bios:${customBiosName}` : "") +
     ` with ${ramMb} MiB RAM...\r\n`);
   worker.postMessage({
@@ -599,6 +621,8 @@ function bootCustom() {
     bios: biosCopy,
     disk: diskCopy,
     diskName: diskCopy ? customDiskName : "",
+    diskReadOnly: false,
+    vdbMb,
     clearDisk: !diskCopy,
     ramMb,
   }, transfers);
@@ -684,19 +708,22 @@ async function bootIsoFile(file) {
       writeTerminal(`Auto-sized   : ${effectiveRamMb} MiB RAM (needed for ${(initrdBytes.byteLength / (1024 * 1024)).toFixed(1)} MiB initrd tmpfs)\r\n`);
     }
 
+    const vdbMb = parseInt(vdiskSelect.value, 10) || 0;
     const dtbBytes = rvemuDtb.buildRv64VirtDtb({
       ramMb: effectiveRamMb,
       isa: "rv64imafdc",
       bootargs,
       initrdStart: initrdAddr,
       initrdEnd,
+      enableBlk2: vdbMb > 0,
     });
 
     setFileBannerParts(
       [
-        { label: "Running ISO", name: file.name, meta: `${(file.size / (1024 * 1024)).toFixed(1)} MiB, lazy` },
+        { label: "Running ISO", name: file.name, meta: `${(file.size / (1024 * 1024)).toFixed(1)} MiB, RO lazy` },
         { label: "Kernel", name: assets.kernel.name, meta: `${(unpacked.bytes.byteLength / (1024 * 1024)).toFixed(1)} MiB` },
         ...(initrdBytes ? [{ label: "Initrd", name: assets.initrd.name, meta: `${(initrdBytes.byteLength / (1024 * 1024)).toFixed(1)} MiB` }] : []),
+        ...(vdbMb > 0 ? [{ label: "vdb", name: `${vdbMb} MiB`, meta: "sparse persistent" }] : []),
       ],
       ""
     );
@@ -716,7 +743,10 @@ async function bootIsoFile(file) {
       transfers.push(iBuf);
     }
 
-    writeTerminal(`Booting RV64GC with ${effectiveRamMb} MiB RAM (direct ISO mode, lazy sector reads)...\r\n\r\n`);
+    if (vdbMb > 0) {
+      writeTerminal(`Virtual disk : ${vdbMb} MiB sparse persistent (/dev/vdb, IndexedDB)\r\n`);
+    }
+    writeTerminal(`Booting RV64GC with ${effectiveRamMb} MiB RAM (direct ISO mode, RO lazy /dev/vda)...\r\n\r\n`);
     worker.postMessage(
       {
         type: "boot",
@@ -729,6 +759,8 @@ async function bootIsoFile(file) {
         disk: null,
         diskFile: file,
         diskName: file.name,
+        diskReadOnly: true,
+        vdbMb,
         clearDisk: false,
         ramMb: effectiveRamMb,
       },
@@ -862,6 +894,9 @@ fileIsoInput.addEventListener("change", async () => {
 
 archRv32Btn.addEventListener("click", () => setArch("rv32"));
 archRv64Btn.addEventListener("click", () => setArch("rv64"));
+vdiskSelect.addEventListener("change", () => {
+  try { localStorage.setItem("rvemu-vdb-mb", vdiskSelect.value); } catch {}
+});
 
 termWrap.addEventListener("dragover", (ev) => {
   ev.preventDefault();

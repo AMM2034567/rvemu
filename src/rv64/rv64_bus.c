@@ -48,8 +48,12 @@ bool rv64_phys_read(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t *
         return true;
     }
 
-    if (paddr >= RV64_VIRTIO_BLK_BASE && paddr < RV64_VIRTIO_BLK_BASE + RV64_VIRTIO_BLK_SIZE) {
-        *out = rv64_virtio_blk_read(cpu, (uint32_t)(paddr - RV64_VIRTIO_BLK_BASE), size);
+    if (paddr >= RV64_VIRTIO_BLK_BASE &&
+        paddr < RV64_VIRTIO_BLK_BASE + RV64_MAX_VIRTIO_BLK * RV64_VIRTIO_BLK_SIZE) {
+        uint64_t rel = paddr - RV64_VIRTIO_BLK_BASE;
+        uint32_t slot = (uint32_t)(rel / RV64_VIRTIO_BLK_SIZE);
+        uint32_t off = (uint32_t)(rel % RV64_VIRTIO_BLK_SIZE);
+        *out = rv64_virtio_blk_read(cpu, slot, off, size);
         return true;
     }
 
@@ -103,8 +107,12 @@ bool rv64_phys_write(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t 
         return true;
     }
 
-    if (paddr >= RV64_VIRTIO_BLK_BASE && paddr < RV64_VIRTIO_BLK_BASE + RV64_VIRTIO_BLK_SIZE) {
-        rv64_virtio_blk_write(cpu, (uint32_t)(paddr - RV64_VIRTIO_BLK_BASE), size, (uint32_t)(val & 0xFFFFFFFFu));
+    if (paddr >= RV64_VIRTIO_BLK_BASE &&
+        paddr < RV64_VIRTIO_BLK_BASE + RV64_MAX_VIRTIO_BLK * RV64_VIRTIO_BLK_SIZE) {
+        uint64_t rel = paddr - RV64_VIRTIO_BLK_BASE;
+        uint32_t slot = (uint32_t)(rel / RV64_VIRTIO_BLK_SIZE);
+        uint32_t off = (uint32_t)(rel % RV64_VIRTIO_BLK_SIZE);
+        rv64_virtio_blk_write(cpu, slot, off, size, (uint32_t)(val & 0xFFFFFFFFu));
         return true;
     }
 

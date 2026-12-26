@@ -39,6 +39,8 @@ jobs:
 
       - name: Check JS syntax
         run: |
+          node --check web/dtb.js
+          node --check web/iso.js
           node --check web/worker.js
           node --check web/app.js
 

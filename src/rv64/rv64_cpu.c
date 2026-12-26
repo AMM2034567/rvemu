@@ -545,8 +545,12 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     uint64_t ram_base = cpu->ram_base;
     rv64_uart_tx_cb cb = cpu->uart.tx_cb;
     void *ud = cpu->uart.tx_userdata;
-    bool blk_attached = cpu->blk.attached;
-    rv64_blk_backend_t blk_backend = cpu->blk.backend;
+    bool blk_attached[RV64_MAX_VIRTIO_BLK];
+    rv64_blk_backend_t blk_backend[RV64_MAX_VIRTIO_BLK];
+    for (uint32_t i = 0; i < RV64_MAX_VIRTIO_BLK; ++i) {
+        blk_attached[i] = cpu->blk[i].attached;
+        blk_backend[i] = cpu->blk[i].backend;
+    }
 
     rv64_memzero(cpu, sizeof(*cpu));
     cpu->ram = ram;
@@ -554,12 +558,14 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     cpu->ram_base = ram_base;
     cpu->uart.tx_cb = cb;
     cpu->uart.tx_userdata = ud;
-    cpu->blk.attached = blk_attached;
-    cpu->blk.backend = blk_backend;
+    for (uint32_t i = 0; i < RV64_MAX_VIRTIO_BLK; ++i) {
+        cpu->blk[i].attached = blk_attached[i];
+        cpu->blk[i].backend = blk_backend[i];
+    }
 
     rv64_plic_reset(cpu);
     rv64_uart_reset(cpu);
-    rv64_virtio_blk_reset(cpu);
+    rv64_virtio_blk_reset_all(cpu);
     rv64_tlb_flush_all(cpu);
 
     cpu->pc = start_pc;
@@ -585,13 +591,18 @@ void rv64_set_uart_tx_callback(rv64_state_t *cpu, rv64_uart_tx_cb cb, void *user
     cpu->uart.tx_userdata = userdata;
 }
 
-void rv64_attach_blk(rv64_state_t *cpu, const rv64_blk_backend_t *backend) {
+void rv64_attach_blk_slot(rv64_state_t *cpu, uint32_t slot, const rv64_blk_backend_t *backend) {
+    if (slot >= RV64_MAX_VIRTIO_BLK) return;
     if (backend) {
-        cpu->blk.attached = true;
-        cpu->blk.backend = *backend;
+        cpu->blk[slot].attached = true;
+        cpu->blk[slot].backend = *backend;
     } else {
-        cpu->blk.attached = false;
+        cpu->blk[slot].attached = false;
     }
+}
+
+void rv64_attach_blk(rv64_state_t *cpu, const rv64_blk_backend_t *backend) {
+    rv64_attach_blk_slot(cpu, 0, backend);
 }
 
 bool rv64_uart_push_rx(rv64_state_t *cpu, uint8_t ch) {

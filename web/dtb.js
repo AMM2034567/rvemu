@@ -113,6 +113,7 @@
     bootargs = "console=ttyS0",
     initrdStart = 0,
     initrdEnd = 0,
+    enableBlk2 = false,
   } = {}) {
     const ramSize = ramMb * 1024 * 1024;
     // Leave 64 KiB at the top of RAM for DTB
@@ -217,6 +218,15 @@
     f.propU32("interrupt-parent", 2);
     f.propU32("interrupts", 1);
     f.endNode();
+
+    if (enableBlk2) {
+      f.beginNode("virtio_mmio@10002000");
+      f.propStr("compatible", "virtio,mmio");
+      f.propU32("reg", 0, 0x10002000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 2);
+      f.endNode();
+    }
 
     f.endNode(); // soc
     f.endNode(); // root
