@@ -37,9 +37,36 @@ extern "C" {
 #define RV64_UART_RX_CAP     1024u
 #define RV64_UART_TX_CAP     4096u
 
+/* Direct-mapped pre-decoded instruction cache size (power of two) */
+#define RV64_DCACHE_SIZE     16384u
+#define RV64_DCACHE_MASK     (RV64_DCACHE_SIZE - 1u)
+
+/* Pre-decoded instruction cache entry (32 bytes exact) */
+typedef struct {
+    uint64_t tag;   /* Full virtual PC */
+    uint64_t imm;   /* Pre-decoded immediate, shift count, or branch/AUIPC target */
+    uint32_t gen;   /* Matches cpu->icache_gen when valid */
+    uint32_t raw;   /* Original 16/32-bit instruction (for trap tval & UOP_SLOW) */
+    uint8_t  op;    /* Compact rv64_uop_t */
+    uint8_t  rd;
+    uint8_t  rs1;
+    uint8_t  rs2;
+    uint8_t  len;   /* 2 or 4 */
+    uint8_t  priv;  /* cpu->priv at decode time */
+    uint8_t  pad[2];
+} rv64_dcache_entry_t;
 /* Direct-mapped software TLB size (power of two) */
-#define RV64_TLB_SIZE        256u
+#define RV64_TLB_SIZE        2048u
 #define RV64_TLB_MASK        (RV64_TLB_SIZE - 1u)
+
+/* Branch prediction hints */
+#if defined(__GNUC__) || defined(__clang__)
+#define RV64_LIKELY(x)   __builtin_expect(!!(x), 1)
+#define RV64_UNLIKELY(x) __builtin_expect(!!(x), 0)
+#else
+#define RV64_LIKELY(x)   (x)
+#define RV64_UNLIKELY(x) (x)
+#endif
 
 /* Execution statuses */
 typedef enum {
@@ -134,6 +161,8 @@ typedef struct {
     uint64_t vpn;      /* Virtual page number (va >> 12); ~0ULL = invalid */
     uint64_t paddr;    /* Physical page base address (pa & ~0xFFFULL) */
     uint8_t *host_ptr; /* Direct pointer into cpu->ram for this 4 KiB page */
+    uint32_t gen;      /* Matches cpu->tlb_gen when valid */
+    uint32_t pad;
 } rv64_tlb_entry_t;
 
 /* SiFive PLIC state (2 contexts: 0=M-mode, 1=S-mode) */
@@ -247,10 +276,19 @@ typedef struct rv64_state {
     uint64_t ram_size;
     uint64_t ram_base;
 
-    /* Software TLBs */
+    /* Software TLBs (O(1) flush via tlb_gen) */
+    uint32_t tlb_gen;
+    uint32_t icache_gen;
     rv64_tlb_entry_t i_tlb[RV64_TLB_SIZE];
     rv64_tlb_entry_t r_tlb[RV64_TLB_SIZE];
     rv64_tlb_entry_t w_tlb[RV64_TLB_SIZE];
+
+    /* Optional pre-decoded instruction cache (pointer-attached to avoid stack bloat) */
+    rv64_dcache_entry_t *dcache;
+    uint64_t last_ipage_vpn;
+    uint8_t *last_ipage_ptr;
+    uint32_t last_ipage_gen;
+    uint32_t last_ipage_priv;
 
     /* Peripherals */
     rv64_plic_t plic;
@@ -276,10 +314,47 @@ static inline void rv64_memcpy(void *dst, const void *src, size_t n) {
     for (size_t i = 0; i < n; ++i) d[i] = s[i];
 }
 
+/* Fast little-endian unaligned loads/stores (single instruction on LE x86-64/wasm32) */
+static inline uint64_t rv64_ld_le(const uint8_t *p, uint32_t size) {
+    uint16_t h;
+    uint32_t w;
+    uint64_t d;
+    switch (size) {
+    case 1: return p[0];
+    case 2: __builtin_memcpy(&h, p, 2); return h;
+    case 4: __builtin_memcpy(&w, p, 4); return w;
+    case 8: __builtin_memcpy(&d, p, 8); return d;
+    default: return 0;
+    }
+}
+
+static inline void rv64_st_le(uint8_t *p, uint32_t size, uint64_t val) {
+    switch (size) {
+    case 1: p[0] = (uint8_t)val; break;
+    case 2: { uint16_t h = (uint16_t)val; __builtin_memcpy(p, &h, 2); break; }
+    case 4: { uint32_t w = (uint32_t)val; __builtin_memcpy(p, &w, 4); break; }
+    case 8: { __builtin_memcpy(p, &val, 8); break; }
+    default: break;
+    }
+}
+
+static inline uint8_t *rv64_tlb_lookup_fast(const rv64_tlb_entry_t *tbl, uint32_t gen,
+                                            uint64_t vaddr, uint64_t *paddr_page_out) {
+    uint64_t vpn = vaddr >> 12u;
+    const rv64_tlb_entry_t *ent = &tbl[vpn & RV64_TLB_MASK];
+    if (RV64_LIKELY(ent->gen == gen && ent->vpn == vpn)) {
+        if (paddr_page_out) *paddr_page_out = ent->paddr;
+        return ent->host_ptr + (vaddr & 0xFFFull);
+    }
+    return NULL;
+}
+
 /* Public emulator API */
 void rv64_init(rv64_state_t *cpu, uint8_t *ram, uint64_t ram_size, uint64_t ram_base);
 void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool use_builtin_sbi);
 void rv64_set_uart_tx_callback(rv64_state_t *cpu, rv64_uart_tx_cb cb, void *userdata);
+void rv64_attach_dcache(rv64_state_t *cpu, rv64_dcache_entry_t *buf);
+void rv64_icache_flush(rv64_state_t *cpu);
 void rv64_attach_blk(rv64_state_t *cpu, const rv64_blk_backend_t *backend);
 void rv64_attach_blk_slot(rv64_state_t *cpu, uint32_t slot, const rv64_blk_backend_t *backend);
 bool rv64_uart_push_rx(rv64_state_t *cpu, uint8_t ch);

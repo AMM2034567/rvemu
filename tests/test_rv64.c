@@ -480,6 +480,76 @@ static void test_rv64fd(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_rv64fd\n");
 }
 
+static void test_dcache_fencei_and_tlb_gen(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_dcache_entry_t *dcache = (rv64_dcache_entry_t *)calloc(RV64_DCACHE_SIZE, sizeof(rv64_dcache_entry_t));
+    CHECK(dcache != NULL, "alloc dcache");
+
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_attach_dcache(&cpu, dcache);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    /* 1. Self-modifying code + FENCE.I invalidates dcache */
+    uint64_t fn_pa = RV64_RAM_BASE + 0x1000ull;
+    uint32_t fn_code[2];
+    fn_code[0] = addi(10, 0, 1); /* return 1 initially */
+    fn_code[1] = enc_i(0, 1, 0, 0, 0x67u); /* ret (jalr x0, x1, 0) */
+    emit32(&cpu, fn_pa, fn_code, 2);
+
+    uint32_t main_code[32];
+    size_t n = 0;
+    /* x5 = fn_pa */
+    main_code[n++] = addi(5, 0, 1);
+    main_code[n++] = slli(5, 5, 31);
+    main_code[n++] = addi(5, 5, 0x400);
+    main_code[n++] = addi(5, 5, 0x400);
+    main_code[n++] = addi(5, 5, 0x400);
+    main_code[n++] = addi(5, 5, 0x400);
+    /* Call fn -> a0 = 1, save to x20 */
+    main_code[n++] = enc_i(0, 5, 0, 1, 0x67u); /* jalr x1, x5, 0 */
+    main_code[n++] = addi(20, 10, 0);
+    /* Patch fn[0] to addi a0, x0, 42 */
+    uint32_t patched = addi(10, 0, 42);
+    main_code[n++] = lui(6, patched & 0xFFFFF000u);
+    main_code[n++] = addi(6, 6, (int32_t)(patched & 0xFFFu));
+    main_code[n++] = enc_s(0, 6, 5, 2, 0x23u); /* sw x6, 0(x5) */
+    /* FENCE.I (opcode 0x0F, f3=1) */
+    main_code[n++] = 0x0000100Fu;
+    /* Call fn again -> a0 = 42, save to x21 */
+    main_code[n++] = enc_i(0, 5, 0, 1, 0x67u);
+    main_code[n++] = addi(21, 10, 0);
+    poweroff_seq(main_code, &n);
+    emit32(&cpu, RV64_RAM_BASE, main_code, n);
+
+    CHECK(rv64_run(&cpu, 100) == RV64_STATUS_POWEROFF, "FENCE.I test poweroff");
+    CHECK(cpu.regs[20] == 1ull, "first call returned 1");
+    CHECK(cpu.regs[21] == 42ull, "patched call after FENCE.I returned 42");
+
+    /* 2. Cross-page 32-bit instruction at offset 0xFFE..0x001 */
+    rv64_reset(&cpu, RV64_RAM_BASE + 0x2FFEu, 0, true);
+    uint32_t cross_insn = addi(7, 0, 99);
+    rv64_phys_write(&cpu, RV64_RAM_BASE + 0x2FFEu, 2, cross_insn & 0xFFFFu);
+    rv64_phys_write(&cpu, RV64_RAM_BASE + 0x3000ull, 2, cross_insn >> 16);
+    uint32_t after_cross[8];
+    size_t m = 0;
+    poweroff_seq(after_cross, &m);
+    emit32(&cpu, RV64_RAM_BASE + 0x3002ull, after_cross, m);
+    CHECK(rv64_run(&cpu, 50) == RV64_STATUS_POWEROFF, "cross-page fetch poweroff");
+    CHECK(cpu.regs[7] == 99ull, "cross-page 32-bit ADDI executed cleanly");
+
+    /* 3. O(1) tlb_gen & icache_gen wraparound clears stale entries */
+    cpu.i_tlb[0].gen = 0xFFFFFFFFu;
+    cpu.tlb_gen = 0xFFFFFFFFu;
+    dcache[0].gen = 0xFFFFFFFFu;
+    cpu.icache_gen = 0xFFFFFFFFu;
+    rv64_tlb_flush_all(&cpu);
+    CHECK(cpu.tlb_gen == 1u && cpu.i_tlb[0].gen == 0u, "tlb_gen wraparound");
+    CHECK(cpu.icache_gen == 1u && dcache[0].gen == 0u, "icache_gen wraparound");
+
+    free(dcache);
+    printf("PASS: test_dcache_fencei_and_tlb_gen\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -492,6 +562,7 @@ int main(void) {
     test_virtio_blk_and_plic(ram, ram_size);
     test_dual_virtio_blk_and_plic(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
+    test_dcache_fencei_and_tlb_gen(ram, ram_size);
 
     free(ram);
     printf("ALL RV64 TESTS PASSED!\n");

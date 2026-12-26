@@ -17,10 +17,56 @@ let wasm64 = null;
 let wasm = null;
 
 let running = false;
+let runToken = 0;
 let loopTimer = null;
+let tickScheduled = false;
 let lastTimeMs = 0;
 let lastStatsMs = 0;
 let lastInstret = 0;
+
+const tickChannel = typeof MessageChannel !== "undefined" ? new MessageChannel() : null;
+if (tickChannel) {
+  tickChannel.port1.onmessage = () => {
+    tickScheduled = false;
+    tick();
+  };
+}
+
+function stopLoop() {
+  running = false;
+  runToken++;
+  if (loopTimer) {
+    clearTimeout(loopTimer);
+    loopTimer = null;
+  }
+  tickScheduled = false;
+}
+
+function scheduleNextTick(isWfi) {
+  if (!running) return;
+  if (isWfi) {
+    if (!loopTimer) {
+      const tok = runToken;
+      loopTimer = setTimeout(() => {
+        loopTimer = null;
+        if (running && tok === runToken) tick();
+      }, 8);
+    }
+    return;
+  }
+  if (tickChannel) {
+    if (!tickScheduled) {
+      tickScheduled = true;
+      tickChannel.port2.postMessage(null);
+    }
+  } else if (!loopTimer) {
+    const tok = runToken;
+    loopTimer = setTimeout(() => {
+      loopTimer = null;
+      if (running && tok === runToken) tick();
+    }, 0);
+  }
+}
 
 let savedImage = null;
 let savedDtb = null;
@@ -452,7 +498,7 @@ function hostBlkWrite(slot, secLo, secHi, srcPtr, count) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=6");
+      const resp = await fetch("rv64emu.wasm?v=9");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -618,15 +664,15 @@ function tick() {
 
   const sliceStart = performance.now();
   let status = STATUS_OK;
-  for (let i = 0; i < 8; i++) {
-    status = wasm.emu_run(100000);
+  for (let i = 0; i < 16; i++) {
+    status = wasm.emu_run(200000);
     flushTx();
     if (status !== STATUS_OK) break;
-    if (performance.now() - sliceStart >= 10) break;
+    if (performance.now() - sliceStart >= 28) break;
   }
 
   if (status === STATUS_POWEROFF) {
-    running = false;
+    stopLoop();
     flushCowToDb();
     flushVdbToDb();
     self.postMessage({ type: "tx", text: `\r\n\x1b[33m[${arch}emu] guest requested poweroff\x1b[0m\r\n` });
@@ -639,18 +685,18 @@ function tick() {
     flushVdbToDb();
     self.postMessage({ type: "tx", text: `\r\n\x1b[36m[${arch}emu] guest requested reboot\x1b[0m\r\n` });
     if (isoLazyMode) {
-      running = false;
+      stopLoop();
       self.postMessage({ type: "reboot_iso" });
       return;
     }
     loadAndReset();
     sendStats("running");
-    loopTimer = setTimeout(tick, 0);
+    scheduleNextTick(false);
     return;
   }
 
   if (status === STATUS_FAULT) {
-    running = false;
+    stopLoop();
     const pc = (wasm.emu_get_pc() >>> 0).toString(16).padStart(8, "0");
     const cause = (wasm.emu_get_fault_cause() >>> 0).toString(16);
     const tval = (wasm.emu_get_fault_tval() >>> 0).toString(16).padStart(8, "0");
@@ -666,15 +712,14 @@ function tick() {
     sendStats(status === STATUS_WFI ? "wfi" : "running");
   }
 
-  loopTimer = setTimeout(tick, status === STATUS_WFI ? 8 : 0);
+  scheduleNextTick(status === STATUS_WFI);
 }
 
 self.onmessage = async (ev) => {
   const msg = ev.data;
   try {
     if (msg.type === "boot") {
-      running = false;
-      if (loopTimer) clearTimeout(loopTimer);
+      stopLoop();
 
       arch = msg.arch === "rv64" ? "rv64" : "rv32";
       wasm = await ensureWasm(arch);
@@ -776,25 +821,23 @@ self.onmessage = async (ev) => {
       }
       running = true;
       sendStats("running");
-      loopTimer = setTimeout(tick, 0);
+      scheduleNextTick(false);
     } else if (msg.type === "reset") {
       if (isoLazyMode) {
-        running = false;
-        if (loopTimer) clearTimeout(loopTimer);
+        stopLoop();
         await flushCowToDb();
         await flushVdbToDb();
         self.postMessage({ type: "reboot_iso" });
         return;
       }
       if (!wasm || !savedImage) return;
-      running = false;
-      if (loopTimer) clearTimeout(loopTimer);
+      stopLoop();
       await flushCowToDb();
       await flushVdbToDb();
       loadAndReset();
       running = true;
       sendStats("running");
-      loopTimer = setTimeout(tick, 0);
+      scheduleNextTick(false);
     } else if (msg.type === "clear_cow") {
       await clearCowOverlay();
       self.postMessage({ type: "tx", text: "\r\n\x1b[33m[cow] Cleared persisted vda overlay\x1b[0m\r\n" });
@@ -807,12 +850,12 @@ self.onmessage = async (ev) => {
       for (let i = 0; i < bytes.length; i++) {
         wasm.emu_uart_push(bytes[i]);
       }
-      if (running && !loopTimer) {
-        loopTimer = setTimeout(tick, 0);
+      if (running && !loopTimer && !tickScheduled) {
+        scheduleNextTick(false);
       }
     }
   } catch (err) {
-    running = false;
+    stopLoop();
     self.postMessage({ type: "error", message: String(err && err.message ? err.message : err) });
   }
 };

@@ -34,12 +34,8 @@ static void update_clint_irqs(rv64_state_t *cpu) {
 
 bool rv64_phys_read(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t *out) {
     uint8_t *rp = rv64_ram_ptr(cpu, paddr, size);
-    if (rp) {
-        uint64_t v = 0;
-        for (uint32_t i = 0; i < size; ++i) {
-            v |= ((uint64_t)rp[i]) << (i * 8u);
-        }
-        *out = v;
+    if (RV64_LIKELY(rp != NULL)) {
+        *out = rv64_ld_le(rp, size);
         return true;
     }
 
@@ -89,11 +85,9 @@ bool rv64_phys_read(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t *
 
 bool rv64_phys_write(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t val) {
     uint8_t *rp = rv64_ram_ptr(cpu, paddr, size);
-    if (rp) {
-        for (uint32_t i = 0; i < size; ++i) {
-            rp[i] = (uint8_t)((val >> (i * 8u)) & 0xFFu);
-        }
-        if (cpu->reservation_valid) {
+    if (RV64_LIKELY(rp != NULL)) {
+        rv64_st_le(rp, size, val);
+        if (RV64_UNLIKELY(cpu->reservation_valid)) {
             uint64_t r = cpu->reservation_addr;
             if (paddr < r + 8u && paddr + size > r) {
                 cpu->reservation_valid = false;

@@ -14,6 +14,7 @@ WASM_IMPORT("env", "host_blk_write")
 extern int host_blk_write(uint32_t slot, uint32_t sector_lo, uint32_t sector_hi, uint32_t src_ptr, uint32_t count);
 
 static rv64_state_t g_cpu;
+static rv64_dcache_entry_t g_dcache[RV64_DCACHE_SIZE];
 static uint8_t *g_ram = 0;
 static uint64_t g_ram_size = 0;
 static uint8_t g_tx_scratch[RV64_UART_TX_CAP];
@@ -57,6 +58,7 @@ int emu_init(uint32_t ram_size_bytes) {
     g_ram_size = (uint64_t)ram_size_bytes;
     rv64_memzero(g_ram, (size_t)g_ram_size);
     rv64_init(&g_cpu, g_ram, g_ram_size, RV64_RAM_BASE);
+    rv64_attach_dcache(&g_cpu, g_dcache);
     return 1;
 }
 

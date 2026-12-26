@@ -31,22 +31,46 @@ static inline uint64_t access_fault_cause(rv64_access_t acc) {
 }
 
 void rv64_tlb_flush_all(rv64_state_t *cpu) {
-    for (uint32_t i = 0; i < RV64_TLB_SIZE; ++i) {
-        cpu->i_tlb[i].vpn = ~0ull;
-        cpu->i_tlb[i].host_ptr = NULL;
-        cpu->r_tlb[i].vpn = ~0ull;
-        cpu->r_tlb[i].host_ptr = NULL;
-        cpu->w_tlb[i].vpn = ~0ull;
-        cpu->w_tlb[i].host_ptr = NULL;
+    cpu->tlb_gen++;
+    cpu->icache_gen++;
+    cpu->last_ipage_gen = 0;
+    if (RV64_UNLIKELY(cpu->tlb_gen == 0u)) {
+        cpu->tlb_gen = 1u;
+        for (uint32_t i = 0; i < RV64_TLB_SIZE; ++i) {
+            cpu->i_tlb[i].gen = 0;
+            cpu->r_tlb[i].gen = 0;
+            cpu->w_tlb[i].gen = 0;
+        }
+    }
+    if (RV64_UNLIKELY(cpu->icache_gen == 0u)) {
+        cpu->icache_gen = 1u;
+        if (cpu->dcache) {
+            for (uint32_t i = 0; i < RV64_DCACHE_SIZE; ++i) cpu->dcache[i].gen = 0;
+        }
     }
 }
 
 void rv64_tlb_flush_vaddr(rv64_state_t *cpu, uint64_t vaddr) {
     uint64_t vpn = vaddr >> PAGE_SHIFT;
     uint32_t idx = (uint32_t)(vpn & RV64_TLB_MASK);
-    if (cpu->i_tlb[idx].vpn == vpn) cpu->i_tlb[idx].vpn = ~0ull;
-    if (cpu->r_tlb[idx].vpn == vpn) cpu->r_tlb[idx].vpn = ~0ull;
-    if (cpu->w_tlb[idx].vpn == vpn) cpu->w_tlb[idx].vpn = ~0ull;
+    uint32_t gen = cpu->tlb_gen;
+    if (cpu->i_tlb[idx].gen == gen && cpu->i_tlb[idx].vpn == vpn) {
+        cpu->i_tlb[idx].gen = 0;
+        cpu->last_ipage_gen = 0;
+        cpu->icache_gen++;
+        if (RV64_UNLIKELY(cpu->icache_gen == 0u)) {
+            cpu->icache_gen = 1u;
+            if (cpu->dcache) {
+                for (uint32_t i = 0; i < RV64_DCACHE_SIZE; ++i) cpu->dcache[i].gen = 0;
+            }
+        }
+    }
+    if (cpu->r_tlb[idx].gen == gen && cpu->r_tlb[idx].vpn == vpn) {
+        cpu->r_tlb[idx].gen = 0;
+    }
+    if (cpu->w_tlb[idx].gen == gen && cpu->w_tlb[idx].vpn == vpn) {
+        cpu->w_tlb[idx].gen = 0;
+    }
 }
 
 static inline uint32_t effective_priv(const rv64_state_t *cpu, rv64_access_t acc) {
@@ -65,6 +89,7 @@ static inline void tlb_fill(rv64_state_t *cpu, rv64_access_t acc, uint64_t vpn, 
     tbl[idx].vpn = vpn;
     tbl[idx].paddr = pa_page;
     tbl[idx].host_ptr = hp;
+    tbl[idx].gen = cpu->tlb_gen;
 }
 
 bool rv64_translate(rv64_state_t *cpu, uint64_t vaddr, rv64_access_t acc,
@@ -180,22 +205,11 @@ bool rv64_translate(rv64_state_t *cpu, uint64_t vaddr, rv64_access_t acc,
     return false;
 }
 
-static inline uint8_t *tlb_lookup(const rv64_state_t *cpu, rv64_access_t acc, uint64_t vaddr) {
-    uint64_t vpn = vaddr >> PAGE_SHIFT;
-    const rv64_tlb_entry_t *tbl = (acc == RV64_ACC_FETCH) ? cpu->i_tlb :
-                                  (acc == RV64_ACC_LOAD)  ? cpu->r_tlb : cpu->w_tlb;
-    const rv64_tlb_entry_t *ent = &tbl[vpn & RV64_TLB_MASK];
-    if (ent->vpn == vpn && ent->host_ptr != NULL) {
-        return ent->host_ptr + (vaddr & PAGE_MASK);
-    }
-    return NULL;
-}
-
 bool rv64_vfetch16(rv64_state_t *cpu, uint64_t vaddr, uint16_t *out, uint64_t *cause_out) {
-    if ((vaddr & 1ull) == 0 && (vaddr & PAGE_MASK) <= PAGE_SIZE - 2u) {
-        uint8_t *hp = tlb_lookup(cpu, RV64_ACC_FETCH, vaddr);
-        if (hp) {
-            *out = (uint16_t)((uint16_t)hp[0] | ((uint16_t)hp[1] << 8));
+    if (RV64_LIKELY((vaddr & 1ull) == 0 && (vaddr & PAGE_MASK) <= PAGE_SIZE - 2u)) {
+        uint8_t *hp = rv64_tlb_lookup_fast(cpu->i_tlb, cpu->tlb_gen, vaddr, NULL);
+        if (RV64_LIKELY(hp != NULL)) {
+            *out = (uint16_t)rv64_ld_le(hp, 2);
             return true;
         }
     }
@@ -214,14 +228,10 @@ bool rv64_vfetch16(rv64_state_t *cpu, uint64_t vaddr, uint16_t *out, uint64_t *c
 
 bool rv64_vread(rv64_state_t *cpu, uint64_t vaddr, uint32_t size, uint64_t *out, uint64_t *cause_out) {
     uint32_t off = (uint32_t)(vaddr & PAGE_MASK);
-    if (off + size <= PAGE_SIZE) {
-        uint8_t *hp = tlb_lookup(cpu, RV64_ACC_LOAD, vaddr);
-        if (hp) {
-            uint64_t v = 0;
-            for (uint32_t i = 0; i < size; ++i) {
-                v |= ((uint64_t)hp[i]) << (i * 8u);
-            }
-            *out = v;
+    if (RV64_LIKELY(off + size <= PAGE_SIZE)) {
+        uint8_t *hp = rv64_tlb_lookup_fast(cpu->r_tlb, cpu->tlb_gen, vaddr, NULL);
+        if (RV64_LIKELY(hp != NULL)) {
+            *out = rv64_ld_le(hp, size);
             return true;
         }
         uint64_t pa = 0;
@@ -255,14 +265,13 @@ bool rv64_vread(rv64_state_t *cpu, uint64_t vaddr, uint32_t size, uint64_t *out,
 
 bool rv64_vwrite(rv64_state_t *cpu, uint64_t vaddr, uint32_t size, uint64_t val, uint64_t *cause_out) {
     uint32_t off = (uint32_t)(vaddr & PAGE_MASK);
-    if (off + size <= PAGE_SIZE) {
-        uint8_t *hp = tlb_lookup(cpu, RV64_ACC_STORE, vaddr);
-        if (hp) {
-            uint64_t pa = cpu->w_tlb[(vaddr >> PAGE_SHIFT) & RV64_TLB_MASK].paddr + off;
-            for (uint32_t i = 0; i < size; ++i) {
-                hp[i] = (uint8_t)((val >> (i * 8u)) & 0xFFu);
-            }
-            if (cpu->reservation_valid) {
+    if (RV64_LIKELY(off + size <= PAGE_SIZE)) {
+        uint64_t pa_page = 0;
+        uint8_t *hp = rv64_tlb_lookup_fast(cpu->w_tlb, cpu->tlb_gen, vaddr, &pa_page);
+        if (RV64_LIKELY(hp != NULL)) {
+            rv64_st_le(hp, size, val);
+            if (RV64_UNLIKELY(cpu->reservation_valid)) {
+                uint64_t pa = pa_page + off;
                 uint64_t r = cpu->reservation_addr;
                 if (pa < r + 8u && pa + size > r) {
                     cpu->reservation_valid = false;

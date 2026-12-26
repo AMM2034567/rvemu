@@ -228,6 +228,8 @@ int main(int argc, char **argv) {
 
     rv64_state_t cpu;
     rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_dcache_entry_t *dcache = (rv64_dcache_entry_t *)calloc(RV64_DCACHE_SIZE, sizeof(rv64_dcache_entry_t));
+    if (dcache) rv64_attach_dcache(&cpu, dcache);
     rv64_set_uart_tx_callback(&cpu, uart_tx_stdout, NULL);
 
     if (bios) {
