@@ -302,6 +302,67 @@ static void test_builtin_sbi_and_timer(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_builtin_sbi_and_timer\n");
 }
 
+static uint32_t enc_fp_r4(uint32_t rs3, uint32_t fmt, uint32_t rs2, uint32_t rs1, uint32_t rm, uint32_t rd, uint32_t op) {
+    return (rs3 << 27) | (fmt << 25) | (rs2 << 20) | (rs1 << 15) | (rm << 12) | (rd << 7) | op;
+}
+
+static void test_rv64fd(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    /* Ensure FS starts Initial (1) and SD == 0 */
+    CHECK(((cpu.mstatus & RV64_MSTATUS_FS_MASK) >> RV64_MSTATUS_FS_SHFT) == 1ull, "FS initial");
+    CHECK((cpu.mstatus & RV64_MSTATUS_SD) == 0ull, "SD initially 0");
+
+    uint32_t p[64];
+    size_t n = 0;
+    /* Load int 3 -> f0 (double), int 4 -> f1 (double), compute sqrt(3*3 + 4*4) == 5.0 */
+    p[n++] = addi(1, 0, 3);
+    p[n++] = addi(2, 0, 4);
+    p[n++] = enc_r(0x69u, 0, 1, 0, 0, 0x53u);          /* fcvt.d.w f0, x1 (3.0) */
+    p[n++] = enc_r(0x69u, 0, 2, 0, 1, 0x53u);          /* fcvt.d.w f1, x2 (4.0) */
+    p[n++] = enc_r(0x09u, 1, 1, 0, 2, 0x53u);          /* fmul.d f2, f1, f1 (16.0) */
+    p[n++] = enc_fp_r4(2, 1, 0, 0, 0, 3, 0x43u);       /* fmadd.d f3, f0, f0, f2 (25.0) */
+    p[n++] = enc_r(0x2Du, 0, 3, 0, 4, 0x53u);          /* fsqrt.d f4, f3 (5.0) */
+    p[n++] = enc_r(0x61u, 0, 4, 0, 3, 0x53u);          /* fcvt.w.d x3, f4 (5) */
+    /* Test F->D and NaN-boxing via single-precision FMUL.S */
+    p[n++] = enc_r(0x68u, 0, 1, 0, 5, 0x53u);          /* fcvt.s.w f5, x1 (3.0f) */
+    p[n++] = enc_r(0x08u, 5, 5, 0, 6, 0x53u);          /* fmul.s f6, f5, f5 (9.0f) */
+    p[n++] = enc_r(0x60u, 0, 6, 0, 4, 0x53u);          /* fcvt.w.s x4, f6 (9) */
+    /* Test FCLASS.D on 5.0 -> positive normal (bit 6 = 0x40) */
+    p[n++] = enc_r(0x71u, 0, 4, 1, 5, 0x53u);          /* fclass.d x5, f4 */
+    /* Test FEQ.D (5.0 == 5.0 -> 1) and FLT.D (3.0 < 4.0 -> 1) */
+    p[n++] = enc_r(0x51u, 4, 4, 2, 6, 0x53u);          /* feq.d x6, f4, f4 */
+    p[n++] = enc_r(0x51u, 1, 0, 1, 7, 0x53u);          /* flt.d x7, f0, f1 */
+    /* Store/load double through RAM: x8 = 0x80000400 */
+    p[n++] = addi(8, 0, 1);
+    p[n++] = slli(8, 8, 31);
+    p[n++] = addi(8, 8, 0x400);
+    p[n++] = enc_s(0, 4, 8, 3, 0x27u);                 /* fsd f4, 0(x8) */
+    p[n++] = enc_i(0, 8, 3, 8, 0x07u);                 /* fld f8, 0(x8) */
+    p[n++] = enc_r(0x71u, 0, 8, 0, 9, 0x53u);          /* fmv.x.d x9, f8 */
+    /* Test FDIV.D by zero sets DZ flag (bit 3) */
+    p[n++] = enc_r(0x79u, 0, 0, 0, 9, 0x53u);          /* fmv.d.x f9, x0 (0.0) */
+    p[n++] = enc_r(0x0Du, 9, 0, 0, 10, 0x53u);         /* fdiv.d f10, f0, f9 (+inf, DZ) */
+    p[n++] = enc_r(0x71u, 0, 10, 1, 10, 0x53u);        /* fclass.d x10, f10 -> bit 7 (0x80) */
+    poweroff_seq(p, &n);
+
+    emit32(&cpu, RV64_RAM_BASE, p, n);
+    CHECK(rv64_run(&cpu, 200) == RV64_STATUS_POWEROFF, "RV64FD poweroff");
+    CHECK(cpu.regs[3] == 5ull, "sqrt(3^2 + 4^2) == 5.0");
+    CHECK(cpu.regs[4] == 9ull, "3.0f * 3.0f == 9.0f");
+    CHECK((cpu.fregs[6] >> 32) == 0xFFFFFFFFull, "F32 NaN-boxing");
+    CHECK(cpu.regs[5] == (1ull << 6), "FCLASS.D positive normal");
+    CHECK(cpu.regs[6] == 1ull && cpu.regs[7] == 1ull, "FEQ.D and FLT.D");
+    CHECK(cpu.regs[9] == 0x4014000000000000ull, "FSD/FLD/FMV.X.D 5.0 IEEE-754 bits");
+    CHECK(cpu.regs[10] == (1ull << 7), "FDIV.D 3/0 == +inf");
+    CHECK((cpu.fcsr & (1u << 3)) != 0, "DZ flag set on div-by-zero");
+    CHECK(((cpu.mstatus & RV64_MSTATUS_FS_MASK) >> RV64_MSTATUS_FS_SHFT) == 3ull, "FS dirty");
+    CHECK((cpu.mstatus & RV64_MSTATUS_SD) != 0ull, "SD bit set");
+    printf("PASS: test_rv64fd\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -309,6 +370,7 @@ int main(void) {
 
     test_rv64i_m_a(ram, ram_size);
     test_rv64c(ram, ram_size);
+    test_rv64fd(ram, ram_size);
     test_sv39_mmu(ram, ram_size);
     test_virtio_blk_and_plic(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);

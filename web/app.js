@@ -258,9 +258,9 @@ function setArch(nextArch) {
   const is64 = selectedArch === "rv64";
   archRv32Btn.classList.toggle("active", !is64);
   archRv64Btn.classList.toggle("active", is64);
-  archBadge.textContent = is64 ? "RV64IMAC" : "RV32IMA";
+  archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "24.7 KB C→Wasm · Sv39 MMU + PLIC + virtio-blk"
+    ? "31.0 KB C→Wasm · Sv39 + F/D + PLIC + virtio-blk"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);

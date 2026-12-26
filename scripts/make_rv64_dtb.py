@@ -192,7 +192,7 @@ def build_rv64_virt_dtb(ram_mb: int, bootargs: str, isa: str) -> bytes:
 def main() -> None:
     parser = argparse.ArgumentParser(description="Generate virt.dtb for rv64emu")
     parser.add_argument("--ram-mb", type=int, default=128, help="Guest RAM in MiB (default: 128)")
-    parser.add_argument("--isa", default="rv64imac", help="riscv,isa string (default: rv64imac)")
+    parser.add_argument("--isa", default="rv64imafdc", help="riscv,isa string (default: rv64imafdc)")
     parser.add_argument(
         "--bootargs",
         default="console=ttyS0 earlycon=sbi root=/dev/vda rw",

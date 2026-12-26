@@ -8,6 +8,7 @@ RV64_CORE = \
 	src/rv64/rv64_bus.c \
 	src/rv64/rv64_mmu.c \
 	src/rv64/rv64_sbi.c \
+	src/rv64/rv64_fp.c \
 	src/rv64/rv64_cpu.c
 
 .PHONY: all test wasm demo clean

@@ -63,13 +63,17 @@ enum {
 #define RV64_MSTATUS_SPP      (1ull << 8)
 #define RV64_MSTATUS_MPP_SHFT 11
 #define RV64_MSTATUS_MPP_MASK (3ull << 11)
+#define RV64_MSTATUS_FS_SHFT  13
+#define RV64_MSTATUS_FS_MASK  (3ull << 13)
 #define RV64_MSTATUS_MPRV     (1ull << 17)
 #define RV64_MSTATUS_SUM      (1ull << 18)
 #define RV64_MSTATUS_MXR      (1ull << 19)
 #define RV64_MSTATUS_UXL_MASK (3ull << 32)
 #define RV64_MSTATUS_SXL_MASK (3ull << 34)
+#define RV64_MSTATUS_SD       (1ull << 63)
 #define RV64_SSTATUS_MASK     (RV64_MSTATUS_SIE | RV64_MSTATUS_SPIE | RV64_MSTATUS_SPP | \
-                               RV64_MSTATUS_SUM | RV64_MSTATUS_MXR | RV64_MSTATUS_UXL_MASK)
+                               RV64_MSTATUS_FS_MASK | RV64_MSTATUS_SUM | RV64_MSTATUS_MXR | \
+                               RV64_MSTATUS_UXL_MASK | RV64_MSTATUS_SD)
 
 /* mip / mie / sip / sie bit masks */
 #define RV64_MIP_SSIP         (1ull << 1)
@@ -186,6 +190,8 @@ typedef struct {
 /* Main RV64IMAC CPU + machine state */
 typedef struct rv64_state {
     uint64_t regs[32];
+    uint64_t fregs[32]; /* NaN-boxed 32-bit F in bits [31:0], 64-bit D full width */
+    uint32_t fcsr;      /* [4:0] fflags, [7:5] frm */
     uint64_t pc;
     uint32_t priv;
 
@@ -313,6 +319,12 @@ void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, ui
 
 /* Internal built-in SBI handler */
 void rv64_sbi_handle_ecall(rv64_state_t *cpu);
+
+/* Internal RV64F / RV64D floating-point executor (returns false on illegal instruction) */
+bool rv64_exec_fp_load(rv64_state_t *cpu, uint32_t insn, uint64_t pc, uint64_t *cause_out, uint64_t *tval_out, bool *trapped);
+bool rv64_exec_fp_store(rv64_state_t *cpu, uint32_t insn, uint64_t pc, uint64_t *cause_out, uint64_t *tval_out, bool *trapped);
+bool rv64_exec_fp_fma(rv64_state_t *cpu, uint32_t insn, uint32_t opcode);
+bool rv64_exec_fp_op(rv64_state_t *cpu, uint32_t insn);
 
 #ifdef __cplusplus
 }

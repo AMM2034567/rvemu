@@ -1,10 +1,14 @@
 #include "rv64.h"
 
-/* RV64IMAC + S + U misa value */
+/* RV64GC (IMAFDC + S + U) misa value */
 #define RV64_MISA_VALUE ((2ull << 62) | (1ull << 20) | (1ull << 18) | \
-                         (1ull << 12) | (1ull << 8)  | (1ull << 2)  | (1ull << 0))
+                         (1ull << 12) | (1ull << 8)  | (1ull << 5)  | \
+                         (1ull << 3)  | (1ull << 2)  | (1ull << 0))
 
 /* Standard CSR numbers */
+#define CSR_FFLAGS      0x001u
+#define CSR_FRM         0x002u
+#define CSR_FCSR        0x003u
 #define CSR_SSTATUS     0x100u
 #define CSR_SIE         0x104u
 #define CSR_STVEC       0x105u
@@ -147,6 +151,10 @@ static uint32_t rv64_decompress(uint16_t c) {
             if (imm == 0) return 0;
             return mk_i(imm, 2, 0, rdp, 0x13u);
         }
+        case 1: { /* C.FLD */
+            int32_t imm = (int32_t)((((c >> 5) & 3u) << 6) | (((c >> 10) & 7u) << 3));
+            return mk_i(imm, rs1p, 3, rdp, 0x07u);
+        }
         case 2: { /* C.LW */
             int32_t imm = (int32_t)((((c >> 5) & 1u) << 6) | (((c >> 6) & 1u) << 2) |
                                     (((c >> 10) & 7u) << 3));
@@ -155,6 +163,10 @@ static uint32_t rv64_decompress(uint16_t c) {
         case 3: { /* C.LD */
             int32_t imm = (int32_t)((((c >> 5) & 3u) << 6) | (((c >> 10) & 7u) << 3));
             return mk_i(imm, rs1p, 3, rdp, 0x03u);
+        }
+        case 5: { /* C.FSD */
+            int32_t imm = (int32_t)((((c >> 5) & 3u) << 6) | (((c >> 10) & 7u) << 3));
+            return mk_s(imm, rdp, rs1p, 3, 0x27u);
         }
         case 6: { /* C.SW */
             int32_t imm = (int32_t)((((c >> 5) & 1u) << 6) | (((c >> 6) & 1u) << 2) |
@@ -233,6 +245,11 @@ static uint32_t rv64_decompress(uint16_t c) {
             uint32_t shamt = (((c >> 12) & 1u) << 5) | ((c >> 2) & 0x1Fu);
             return mk_i((int32_t)shamt, rd, 1, rd, 0x13u);
         }
+        case 1: { /* C.FLDSP */
+            int32_t imm = (int32_t)((((c >> 2) & 7u) << 6) | (((c >> 5) & 3u) << 3) |
+                                    (((c >> 12) & 1u) << 5));
+            return mk_i(imm, 2, 3, rd, 0x07u);
+        }
         case 2: { /* C.LWSP */
             if (rd == 0) return 0;
             int32_t imm = (int32_t)((((c >> 2) & 3u) << 6) | (((c >> 4) & 7u) << 2) |
@@ -259,6 +276,10 @@ static uint32_t rv64_decompress(uint16_t c) {
                 }
                 return mk_r(0x00u, rs2, rd, 0, rd, 0x33u); /* C.ADD */
             }
+        case 5: { /* C.FSDSP */
+            int32_t imm = (int32_t)((((c >> 7) & 7u) << 6) | (((c >> 10) & 7u) << 3));
+            return mk_s(imm, rs2, 2, 3, 0x27u);
+        }
         case 6: { /* C.SWSP */
             int32_t imm = (int32_t)((((c >> 7) & 3u) << 6) | (((c >> 9) & 0xFu) << 2));
             return mk_s(imm, rs2, 2, 2, 0x23u);
@@ -279,6 +300,9 @@ static bool csr_read(const rv64_state_t *cpu, uint32_t csr, uint64_t *out) {
     if (csr >= 0x3B0u && csr <= 0x3EFu) { *out = 0; return true; }
 
     switch (csr) {
+    case CSR_FFLAGS:     *out = cpu->fcsr & 0x1Fu; return true;
+    case CSR_FRM:        *out = (cpu->fcsr >> 5) & 0x7u; return true;
+    case CSR_FCSR:       *out = cpu->fcsr & 0xFFu; return true;
     case CSR_MSTATUS:    *out = cpu->mstatus; return true;
     case CSR_MISA:       *out = RV64_MISA_VALUE; return true;
     case CSR_MEDELEG:    *out = cpu->medeleg; return true;
@@ -324,10 +348,25 @@ static bool csr_write(rv64_state_t *cpu, uint32_t csr, uint64_t val) {
     if (csr >= 0x3A0u && csr <= 0x3EFu) { return true; }
 
     switch (csr) {
+    case CSR_FFLAGS:
+        cpu->fcsr = (cpu->fcsr & ~0x1Fu) | (uint32_t)(val & 0x1Fu);
+        cpu->mstatus |= RV64_MSTATUS_FS_MASK | RV64_MSTATUS_SD;
+        return true;
+    case CSR_FRM:
+        cpu->fcsr = (cpu->fcsr & ~0xE0u) | (uint32_t)((val & 0x7u) << 5);
+        cpu->mstatus |= RV64_MSTATUS_FS_MASK | RV64_MSTATUS_SD;
+        return true;
+    case CSR_FCSR:
+        cpu->fcsr = (uint32_t)(val & 0xFFu);
+        cpu->mstatus |= RV64_MSTATUS_FS_MASK | RV64_MSTATUS_SD;
+        return true;
     case CSR_MSTATUS: {
         uint64_t old = cpu->mstatus;
-        cpu->mstatus = (val & ~(RV64_MSTATUS_UXL_MASK | RV64_MSTATUS_SXL_MASK)) |
+        cpu->mstatus = (val & ~(RV64_MSTATUS_UXL_MASK | RV64_MSTATUS_SXL_MASK | RV64_MSTATUS_SD)) |
                        (2ull << 32) | (2ull << 34);
+        if ((cpu->mstatus & RV64_MSTATUS_FS_MASK) == RV64_MSTATUS_FS_MASK) {
+            cpu->mstatus |= RV64_MSTATUS_SD;
+        }
         if ((old ^ cpu->mstatus) & (RV64_MSTATUS_MPRV | RV64_MSTATUS_MPP_MASK |
                                     RV64_MSTATUS_SUM | RV64_MSTATUS_MXR)) {
             rv64_tlb_flush_all(cpu);
@@ -353,8 +392,11 @@ static bool csr_write(rv64_state_t *cpu, uint32_t csr, uint64_t val) {
 
     case CSR_SSTATUS: {
         uint64_t old = cpu->mstatus;
-        uint64_t wr_mask = RV64_SSTATUS_MASK & ~RV64_MSTATUS_UXL_MASK;
-        cpu->mstatus = (cpu->mstatus & ~wr_mask) | (val & wr_mask);
+        uint64_t wr_mask = RV64_SSTATUS_MASK & ~(RV64_MSTATUS_UXL_MASK | RV64_MSTATUS_SD);
+        cpu->mstatus = ((cpu->mstatus & ~wr_mask) | (val & wr_mask)) & ~RV64_MSTATUS_SD;
+        if ((cpu->mstatus & RV64_MSTATUS_FS_MASK) == RV64_MSTATUS_FS_MASK) {
+            cpu->mstatus |= RV64_MSTATUS_SD;
+        }
         if ((old ^ cpu->mstatus) & (RV64_MSTATUS_SUM | RV64_MSTATUS_MXR)) {
             rv64_tlb_flush_all(cpu);
         }
@@ -523,7 +565,8 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     cpu->pc = start_pc;
     cpu->regs[10] = 0;        /* a0 = hartid 0 */
     cpu->regs[11] = dtb_addr; /* a1 = DTB physical address */
-    cpu->mstatus = (2ull << 32) | (2ull << 34); /* UXL=64, SXL=64 */
+    /* UXL=64, SXL=64, FS=Initial (1) so FP context is available */
+    cpu->mstatus = (2ull << 32) | (2ull << 34) | (1ull << RV64_MSTATUS_FS_SHFT);
     cpu->use_builtin_sbi = use_builtin_sbi;
 
     if (use_builtin_sbi) {
@@ -821,6 +864,41 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
             write_rd = true;
             break;
         }
+        case 0x07u: {                                                          /* LOAD-FP (RV64F/D) */
+            bool trapped = false;
+            uint64_t tval = 0;
+            if (!rv64_exec_fp_load(cpu, insn, pc, &cause, &tval, &trapped)) {
+                take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
+                goto end_insn;
+            }
+            if (trapped) { take_trap(cpu, cause, tval, pc); goto end_insn; }
+            break;
+        }
+        case 0x27u: {                                                          /* STORE-FP (RV64F/D) */
+            bool trapped = false;
+            uint64_t tval = 0;
+            if (!rv64_exec_fp_store(cpu, insn, pc, &cause, &tval, &trapped)) {
+                take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
+                goto end_insn;
+            }
+            if (trapped) { take_trap(cpu, cause, tval, pc); goto end_insn; }
+            break;
+        }
+        case 0x43u:
+        case 0x47u:
+        case 0x4Bu:
+        case 0x4Fu:                                                            /* FMADD/FMSUB/FNMSUB/FNMADD */
+            if (!rv64_exec_fp_fma(cpu, insn, opcode)) {
+                take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
+                goto end_insn;
+            }
+            break;
+        case 0x53u:                                                            /* OP-FP (RV64F/D) */
+            if (!rv64_exec_fp_op(cpu, insn)) {
+                take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
+                goto end_insn;
+            }
+            break;
         case 0x0Fu: break; /* FENCE / FENCE.I */
         case 0x2Fu: {                                                          /* AMO (RV64A) */
             if (f3 != 2u && f3 != 3u) { take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc); goto end_insn; }

@@ -51,9 +51,9 @@ powershell -ExecutionPolicy Bypass -File scripts/build.ps1
 
 构建脚本会依次生成并验证：
 1. `build/rv32emu.exe` / `build/test_rv32.exe` / `web/rv32emu.wasm`（8.7 KB）/ `web/demo.bin`（RV32IMA）
-2. `build/rv64emu.exe` / `build/test_rv64.exe` / `web/rv64emu.wasm`（24.7 KB，RV64IMAC + Sv39 + PLIC + 内置 SBI + `virtio-blk`）
+2. `build/rv64emu.exe` / `build/test_rv64.exe` / `web/rv64emu.wasm`（31.0 KB，**RV64GC / IMAFDC** + Sv39 + PLIC + 内置 SBI + `virtio-blk`）
 
-## RV64IMAC 内存映射（兼容 QEMU `virt`）
+## RV64GC 内存映射（兼容 QEMU `virt`）
 
 | 设备 | 起始地址 | IRQ (PLIC) | 说明 |
 | --- | --- | --- | --- |
