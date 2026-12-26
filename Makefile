@@ -21,12 +21,12 @@ build:
 test: build
 	$(CC) -std=c11 -O2 -Wall -Wextra -Isrc src/rv32emu.c tests/test_rv32.c -o build/test_rv32
 	./build/test_rv32
-	$(CC) -std=c11 -O2 -Wall -Wextra -Isrc/rv64 $(RV64_CORE) tests/test_rv64.c -o build/test_rv64
+	$(CC) -std=c11 -O2 -Wall -Wextra -Isrc/rv64 $(RV64_CORE) tests/test_rv64.c -o build/test_rv64 -lm
 	./build/test_rv64
 
 cli: build
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -Isrc src/rv32emu.c src/main_cli.c -o build/rv32emu
-	$(CC) -std=c11 -O2 -Wall -Wextra -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -Isrc/rv64 $(RV64_CORE) src/rv64/main_cli.c -o build/rv64emu
+	$(CC) -std=c11 -O2 -Wall -Wextra -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -Isrc/rv64 $(RV64_CORE) src/rv64/main_cli.c -o build/rv64emu -lm
 
 wasm:
 	$(CC) --target=wasm32 -std=c11 -O3 -Wall -Wextra -ffreestanding -nostdlib \
