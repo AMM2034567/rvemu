@@ -264,6 +264,9 @@ html, body {
 }
 
 .dim { opacity: 0.62; }
+.italic { font-style: italic; }
+.underline { text-decoration: underline; }
+.strike { text-decoration: line-through; }
 .rev { background: #dce3f0; color: #07090d; }
 
 @keyframes blink {
@@ -310,3 +313,11 @@ html, body {
 .bg-45 { background: #581c87; }
 .bg-46 { background: #164e63; }
 .bg-47 { background: #cbd5e1; color: #0b0e14; }
+.bg-100 { background: #374151; }
+.bg-101 { background: #b91c1c; }
+.bg-102 { background: #15803d; }
+.bg-103 { background: #a16207; }
+.bg-104 { background: #1d4ed8; }
+.bg-105 { background: #7e22ce; }
+.bg-106 { background: #0e7490; }
+.bg-107 { background: #f8fafc; color: #0b0e14; }

@@ -43,35 +43,99 @@ const encoder = new TextEncoder();
 
 /* --- Self-contained VT100/ANSI terminal buffer --- */
 const MAX_LINES = 600;
-let termLines = [[{ text: "", cls: "" }]];
+let termLines = [[{ text: "", cls: "", style: "" }]];
 let curRow = 0;
 let curCol = 0;
 let savedRow = 0;
 let savedCol = 0;
 let curBold = false;
 let curDim = false;
+let curItalic = false;
+let curUnderline = false;
 let curRev = false;
+let curStrike = false;
 let curFg = "";
 let curBg = "";
+let curFgColor = "";
+let curBgColor = "";
 let cursorVisible = true;
 let escState = "normal"; // normal | esc | esc_consume1 | csi | osc | osc_esc
 let csiBuf = "";
 let renderQueued = false;
 
+const ANSI_16_HEX = [
+  "#4b5563", "#f87171", "#4ade80", "#fbbf24",
+  "#60a5fa", "#c084fc", "#22d3ee", "#e5e7eb",
+  "#6b7280", "#fca5a5", "#86efac", "#fde68a",
+  "#93c5fd", "#d8b4fe", "#67e8f9", "#ffffff",
+];
+const ANSI_CUBE_LEVELS = [0, 95, 135, 175, 215, 255];
+
+function clampByte(v) {
+  const n = Math.floor(Number(v) || 0);
+  return n < 0 ? 0 : n > 255 ? 255 : n;
+}
+
+function ansi256ToCss(idx) {
+  const n = clampByte(idx);
+  if (n < 16) return ANSI_16_HEX[n];
+  if (n >= 232) {
+    const v = 8 + (n - 232) * 10;
+    return `rgb(${v},${v},${v})`;
+  }
+  const c = n - 16;
+  const r = ANSI_CUBE_LEVELS[Math.floor(c / 36)];
+  const g = ANSI_CUBE_LEVELS[Math.floor((c % 36) / 6)];
+  const b = ANSI_CUBE_LEVELS[c % 6];
+  return `rgb(${r},${g},${b})`;
+}
+
+function resetSgr() {
+  curBold = false;
+  curDim = false;
+  curItalic = false;
+  curUnderline = false;
+  curRev = false;
+  curStrike = false;
+  curFg = "";
+  curBg = "";
+  curFgColor = "";
+  curBgColor = "";
+}
+
 function currentClass() {
   const parts = [];
   if (curBold) parts.push("bold");
   if (curDim) parts.push("dim");
-  if (curRev) parts.push("rev");
-  if (curFg) parts.push(curFg);
-  if (curBg) parts.push(curBg);
+  if (curItalic) parts.push("italic");
+  if (curUnderline) parts.push("underline");
+  if (curRev && !curFgColor && !curBgColor) parts.push("rev");
+  if (curStrike) parts.push("strike");
+  if (curFg && !curFgColor) parts.push(curFg);
+  if (curBg && !curBgColor) parts.push(curBg);
   return parts.join(" ");
+}
+
+function currentStyle() {
+  if (!curFgColor && !curBgColor) return "";
+  let fg = curFgColor;
+  let bg = curBgColor;
+  if (curRev) {
+    const tmp = fg;
+    fg = bg || "#07090d";
+    bg = tmp || "#dce3f0";
+  }
+  const parts = [];
+  if (fg) parts.push(`color:${fg}`);
+  if (bg) parts.push(`background:${bg}`);
+  return parts.join(";");
 }
 
 function lineToCells(row) {
   const cells = [];
   for (const seg of termLines[row]) {
-    for (const c of seg.text) cells.push({ c, cls: seg.cls });
+    const st = seg.style || "";
+    for (const c of seg.text) cells.push({ c, cls: seg.cls, style: st });
   }
   return cells;
 }
@@ -79,13 +143,15 @@ function lineToCells(row) {
 function cellsToLine(cells) {
   const segs = [];
   for (const cell of cells) {
-    if (segs.length && segs[segs.length - 1].cls === cell.cls) {
-      segs[segs.length - 1].text += cell.c;
+    const st = cell.style || "";
+    const last = segs.length ? segs[segs.length - 1] : null;
+    if (last && last.cls === cell.cls && last.style === st) {
+      last.text += cell.c;
     } else {
-      segs.push({ text: cell.c, cls: cell.cls });
+      segs.push({ text: cell.c, cls: cell.cls, style: st });
     }
   }
-  return segs.length ? segs : [{ text: "", cls: "" }];
+  return segs.length ? segs : [{ text: "", cls: "", style: "" }];
 }
 
 function lineToPlain(row) {
@@ -94,7 +160,7 @@ function lineToPlain(row) {
 
 function ensureRow(row) {
   while (termLines.length <= row) {
-    termLines.push([{ text: "", cls: "" }]);
+    termLines.push([{ text: "", cls: "", style: "" }]);
   }
   if (termLines.length > MAX_LINES) {
     const drop = termLines.length - MAX_LINES;
@@ -108,26 +174,33 @@ function writeCharAtCursor(ch) {
   ensureRow(curRow);
   const line = lineToPlain(curRow);
   const cls = currentClass();
+  const style = currentStyle();
 
   if (curCol < line.length) {
     const cells = lineToCells(curRow);
-    cells[curCol] = { c: ch, cls };
+    cells[curCol] = { c: ch, cls, style };
     termLines[curRow] = cellsToLine(cells);
   } else {
     const pad = curCol - line.length;
     const segs = termLines[curRow];
     if (pad > 0) {
       const spaces = " ".repeat(pad);
-      if (segs.length && segs[segs.length - 1].cls === "") {
-        segs[segs.length - 1].text += spaces;
+      const last = segs.length ? segs[segs.length - 1] : null;
+      if (last && last.cls === "" && last.style === "") {
+        last.text += spaces;
       } else {
-        segs.push({ text: spaces, cls: "" });
+        segs.push({ text: spaces, cls: "", style: "" });
       }
     }
-    if (segs.length && segs[segs.length - 1].cls === cls) {
-      segs[segs.length - 1].text += ch;
+    const last = segs.length ? segs[segs.length - 1] : null;
+    if (last && last.cls === cls && last.style === style) {
+      last.text += ch;
+    } else if (last && last.text === "") {
+      last.text = ch;
+      last.cls = cls;
+      last.style = style;
     } else {
-      segs.push({ text: ch, cls });
+      segs.push({ text: ch, cls, style });
     }
   }
   curCol++;
@@ -139,7 +212,7 @@ function newLine() {
 }
 
 function clearTerminal() {
-  termLines = [[{ text: "", cls: "" }]];
+  termLines = [[{ text: "", cls: "", style: "" }]];
   curRow = 0;
   curCol = 0;
   cursorVisible = true;
@@ -189,38 +262,90 @@ function eraseInDisplay(mode) {
 }
 
 function applySgr(params) {
-  const nums = params === "" ? [0] : parseCsiNums(params);
-  for (let i = 0; i < nums.length; i++) {
-    const n = nums[i];
+  if (params === "") {
+    resetSgr();
+    return;
+  }
+  const tokens = params.split(";");
+  for (let i = 0; i < tokens.length; i++) {
+    const rawTok = tokens[i];
+    if (rawTok.includes(":")) {
+      // ISO-8613-6 colon sub-parameters, e.g. 38:5:208 or 38:2::255:128:0
+      const sub = rawTok.split(":");
+      const code = parseInt(sub[0], 10);
+      if (code === 38 || code === 48) {
+        const mode = parseInt(sub[1], 10);
+        let color = "";
+        if (mode === 5 && sub.length >= 3) {
+          color = ansi256ToCss(sub[2]);
+        } else if (mode === 2 && sub.length >= 5) {
+          const offset = sub.length >= 6 ? 3 : 2;
+          color = `rgb(${clampByte(sub[offset])},${clampByte(sub[offset + 1])},${clampByte(sub[offset + 2])})`;
+        }
+        if (color) {
+          if (code === 38) { curFgColor = color; curFg = ""; }
+          else { curBgColor = color; curBg = ""; }
+        }
+      }
+      continue;
+    }
+
+    const n = rawTok === "" ? 0 : parseInt(rawTok, 10);
+    if (Number.isNaN(n)) continue;
     if (n === 0) {
-      curBold = false;
-      curDim = false;
-      curRev = false;
-      curFg = "";
-      curBg = "";
+      resetSgr();
     } else if (n === 1) {
       curBold = true;
     } else if (n === 2) {
       curDim = true;
+    } else if (n === 3) {
+      curItalic = true;
+    } else if (n === 4) {
+      curUnderline = true;
     } else if (n === 7) {
       curRev = true;
+    } else if (n === 9) {
+      curStrike = true;
     } else if (n === 22) {
       curBold = false;
       curDim = false;
+    } else if (n === 23) {
+      curItalic = false;
+    } else if (n === 24) {
+      curUnderline = false;
     } else if (n === 27) {
       curRev = false;
+    } else if (n === 29) {
+      curStrike = false;
     } else if (n === 38 || n === 48) {
-      // Skip 256-color (38;5;N) and truecolor (38;2;R;G;B) arguments cleanly
-      if (nums[i + 1] === 5) i += 2;
-      else if (nums[i + 1] === 2) i += 4;
+      const mode = parseInt(tokens[i + 1], 10);
+      let color = "";
+      if (mode === 5 && i + 2 < tokens.length) {
+        color = ansi256ToCss(tokens[i + 2]);
+        i += 2;
+      } else if (mode === 2 && i + 4 < tokens.length) {
+        const r = clampByte(tokens[i + 2]);
+        const g = clampByte(tokens[i + 3]);
+        const b = clampByte(tokens[i + 4]);
+        color = `rgb(${r},${g},${b})`;
+        i += 4;
+      }
+      if (color) {
+        if (n === 38) { curFgColor = color; curFg = ""; }
+        else { curBgColor = color; curBg = ""; }
+      }
     } else if (n === 39) {
       curFg = "";
+      curFgColor = "";
     } else if (n === 49) {
       curBg = "";
+      curBgColor = "";
     } else if ((n >= 30 && n <= 37) || (n >= 90 && n <= 97)) {
       curFg = `fg-${n}`;
-    } else if (n >= 40 && n <= 47) {
+      curFgColor = "";
+    } else if ((n >= 40 && n <= 47) || (n >= 100 && n <= 107)) {
       curBg = `bg-${n}`;
+      curBgColor = "";
     }
   }
 }
@@ -362,11 +487,7 @@ function writeTerminal(text) {
         escState = "osc";
       } else if (ch === "c") {
         // RIS: Reset to Initial State
-        curBold = false;
-        curDim = false;
-        curRev = false;
-        curFg = "";
-        curBg = "";
+        resetSgr();
         clearTerminal();
         escState = "normal";
       } else if (ch === "7") {
@@ -413,11 +534,12 @@ function writeTerminal(text) {
   scheduleRender();
 }
 
-function appendStyledRun(frag, text, cls) {
+function appendStyledRun(frag, text, cls, style) {
   if (!text) return;
-  if (cls) {
+  if (cls || style) {
     const span = document.createElement("span");
-    span.className = cls;
+    if (cls) span.className = cls;
+    if (style) span.style.cssText = style;
     span.textContent = text;
     frag.appendChild(span);
   } else {
@@ -434,9 +556,9 @@ function scheduleRender() {
     for (let r = 0; r < termLines.length; r++) {
       if (r === curRow && cursorVisible) {
         const cells = lineToCells(r);
-        while (cells.length < curCol) cells.push({ c: " ", cls: "" });
+        while (cells.length < curCol) cells.push({ c: " ", cls: "", style: "" });
         const before = cellsToLine(cells.slice(0, curCol));
-        for (const seg of before) appendStyledRun(frag, seg.text, seg.cls);
+        for (const seg of before) appendStyledRun(frag, seg.text, seg.cls, seg.style);
 
         const cursor = document.createElement("span");
         cursor.className = "cursor";
@@ -447,9 +569,9 @@ function scheduleRender() {
         frag.appendChild(cursor);
 
         const after = cellsToLine(cells.slice(curCol + 1));
-        for (const seg of after) appendStyledRun(frag, seg.text, seg.cls);
+        for (const seg of after) appendStyledRun(frag, seg.text, seg.cls, seg.style);
       } else {
-        for (const seg of termLines[r]) appendStyledRun(frag, seg.text, seg.cls);
+        for (const seg of termLines[r]) appendStyledRun(frag, seg.text, seg.cls, seg.style);
       }
       if (r < termLines.length - 1) {
         frag.appendChild(document.createTextNode("\n"));
