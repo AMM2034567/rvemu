@@ -28,6 +28,7 @@ const fileImageInput = document.getElementById("file-image");
 const fileDtbInput = document.getElementById("file-dtb");
 const fileDiskInput = document.getElementById("file-disk");
 const fileBiosInput = document.getElementById("file-bios");
+const fileIsoInput = document.getElementById("file-iso");
 const ramSelect = document.getElementById("ram-select");
 
 const encoder = new TextEncoder();
@@ -404,13 +405,121 @@ function refreshCustomStatus(mode = "Ready") {
   }
 }
 
+async function bootIsoFile(file) {
+  setArch("rv64");
+  const ramMb = Math.max(256, parseInt(ramSelect.value, 10) || 256);
+  ramSelect.value = String(ramMb);
+  clearTerminal();
+  writeTerminal(`Reading ISO: ${file.name} (${(file.size / (1024 * 1024)).toFixed(1)} MiB)...\r\n`);
+
+  try {
+    const isoBuf = await file.arrayBuffer();
+    const iso = rvemuIso.openIso(isoBuf);
+    writeTerminal(`ISO Volume ID: ${iso.volumeId || "(none)"}\r\n`);
+    const assets = iso.findBootAssets();
+    if (!assets.kernel) {
+      throw new Error("Could not find a Linux kernel (vmlinuz* / Image) inside ISO /boot");
+    }
+
+    writeTerminal(`Found kernel : ${assets.kernel.path} (${(assets.kernel.size / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
+    const rawKernel = iso.readEntryBytes(assets.kernel);
+    const unpacked = await rvemuIso.unpackKernel(rawKernel);
+    writeTerminal(`Unpacked     : ${unpacked.format} (${(unpacked.bytes.byteLength / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
+
+    let initrdBytes = null;
+    let initrdAddr = 0;
+    let initrdEnd = 0;
+    if (assets.initrd) {
+      writeTerminal(`Found initrd : ${assets.initrd.path} (${(assets.initrd.size / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
+      const rawInitrd = iso.readEntryBytes(assets.initrd);
+      const unpInitrd = await rvemuIso.unpackInitrd(rawInitrd);
+      initrdBytes = unpInitrd.bytes;
+      if (unpInitrd.format !== "raw initrd") {
+        writeTerminal(`Unpacked     : ${unpInitrd.format} (${(initrdBytes.byteLength / (1024 * 1024)).toFixed(2)} MiB)\r\n`);
+      }
+      const kernelEndOff = 0x200000 + unpacked.bytes.byteLength;
+      const alignedOff = Math.max(0x04000000, (kernelEndOff + 0x1fffff) & ~0x1fffff);
+      initrdAddr = 0x80000000 + alignedOff;
+      initrdEnd = initrdAddr + initrdBytes.byteLength;
+    }
+
+    let bootargs = "console=ttyS0 modules=loop,squashfs,sd-mod,usb-storage";
+    if (assets.cfg) {
+      const cfgText = new TextDecoder("utf-8", { fatal: false }).decode(iso.readEntryBytes(assets.cfg));
+      const parsed = rvemuIso.extractBootargsFromCfg(cfgText);
+      if (parsed) {
+        bootargs = parsed.includes("console=") ? parsed : `${parsed} console=ttyS0`;
+        writeTerminal(`Boot config  : ${assets.cfg.path}\r\n`);
+      }
+    }
+    writeTerminal(`Bootargs     : ${bootargs}\r\n`);
+
+    const dtbBytes = rvemuDtb.buildRv64VirtDtb({
+      ramMb,
+      isa: "rv64imafdc",
+      bootargs,
+      initrdStart: initrdAddr,
+      initrdEnd,
+    });
+
+    setFileBannerParts(
+      [
+        { label: "Running ISO", name: file.name, meta: `${(file.size / (1024 * 1024)).toFixed(1)} MiB` },
+        { label: "Kernel", name: assets.kernel.name, meta: `${(unpacked.bytes.byteLength / (1024 * 1024)).toFixed(1)} MiB` },
+        ...(initrdBytes ? [{ label: "Initrd", name: assets.initrd.name, meta: `${(initrdBytes.byteLength / (1024 * 1024)).toFixed(1)} MiB` }] : []),
+      ],
+      ""
+    );
+
+    const kBuf = unpacked.bytes.buffer.byteLength === unpacked.bytes.byteLength
+      ? unpacked.bytes.buffer
+      : unpacked.bytes.slice(0).buffer;
+    const dBuf = dtbBytes.buffer.byteLength === dtbBytes.byteLength
+      ? dtbBytes.buffer
+      : dtbBytes.slice(0).buffer;
+    const transfers = [kBuf, dBuf, isoBuf];
+    let iBuf = null;
+    if (initrdBytes) {
+      iBuf = initrdBytes.buffer.byteLength === initrdBytes.byteLength
+        ? initrdBytes.buffer
+        : initrdBytes.slice(0).buffer;
+      transfers.push(iBuf);
+    }
+
+    writeTerminal(`Booting RV64GC with ${ramMb} MiB RAM (direct ISO mode, zero-copy disk)...\r\n\r\n`);
+    worker.postMessage(
+      {
+        type: "boot",
+        arch: "rv64",
+        image: kBuf,
+        dtb: dBuf,
+        initrd: iBuf,
+        initrdAddr,
+        bios: null,
+        disk: isoBuf,
+        diskName: file.name,
+        clearDisk: false,
+        ramMb,
+      },
+      transfers
+    );
+    focusTerminal();
+  } catch (err) {
+    writeTerminal(`\x1b[31m[iso] Failed to boot ${file.name}: ${err.message}\x1b[0m\r\n`);
+  }
+}
+
 async function handleFile(file, kind) {
-  const buf = await file.arrayBuffer();
   const lower = file.name.toLowerCase();
+  if (kind === "iso" || (!kind && lower.endsWith(".iso"))) {
+    await bootIsoFile(file);
+    return;
+  }
+  const buf = await file.arrayBuffer();
   if (kind === "dtb" || (!kind && lower.endsWith(".dtb"))) {
     customDtb = buf;
     customDtbName = file.name;
-  } else if (kind === "disk" || (!kind && /\.(img|ext2|ext4|raw|iso|cpio)$/.test(lower))) {
+  } else if (kind === "disk" || (!kind && /\.(img|ext2|ext4|raw|cpio)$/.test(lower))) {
     customDisk = buf;
     customDiskName = file.name;
   } else if (kind === "bios") {
@@ -513,6 +622,11 @@ fileDiskInput.addEventListener("change", async () => {
 fileBiosInput.addEventListener("change", async () => {
   const f = fileBiosInput.files && fileBiosInput.files[0];
   if (f) await handleFile(f, "bios");
+});
+
+fileIsoInput.addEventListener("change", async () => {
+  const f = fileIsoInput.files && fileIsoInput.files[0];
+  if (f) await handleFile(f, "iso");
 });
 
 archRv32Btn.addEventListener("click", () => setArch("rv32"));

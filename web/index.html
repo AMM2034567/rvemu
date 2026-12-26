@@ -30,6 +30,10 @@
           <button id="arch-rv64" class="seg-btn" type="button">RV64GC</button>
         </div>
         <button id="btn-demo" class="btn btn-primary" type="button">Boot Demo ROM</button>
+        <label class="btn" for="file-iso" title="Boot a riscv64 Linux ISO (auto-extracts kernel, initrd, and builds DTB)">
+          Boot ISO…
+          <input id="file-iso" type="file" accept=".iso" hidden />
+        </label>
         <label class="btn" for="file-image">
           Load Image…
           <input id="file-image" type="file" hidden />
@@ -52,6 +56,7 @@
           <option value="64" selected>64 MiB RAM</option>
           <option value="128">128 MiB RAM</option>
           <option value="256">256 MiB RAM</option>
+          <option value="512">512 MiB RAM</option>
         </select>
         <button id="btn-boot-custom" class="btn" type="button" disabled>Boot Custom</button>
       </div>
@@ -77,6 +82,8 @@
     </footer>
   </div>
 
+  <script src="dtb.js"></script>
+  <script src="iso.js"></script>
   <script src="app.js"></script>
 </body>
 </html>

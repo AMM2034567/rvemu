@@ -25,6 +25,8 @@ let lastInstret = 0;
 let savedImage = null;
 let savedDtb = null;
 let savedBios = null;
+let savedInitrd = null;
+let savedInitrdAddr = 0;
 let savedRamMb = 64;
 
 /* In-memory Uint8Array + Copy-on-Write 512-byte sector overlay backed by IndexedDB */
@@ -287,15 +289,27 @@ function loadAndReset() {
     }
     mem.set(savedImage, RV64_KERNEL_OFFSET);
 
-    let dtbAddr = 0;
+    let dtbOffset = ramSize;
     if (savedDtb && savedDtb.byteLength > 0) {
       const aligned = alignUp4k(savedDtb.byteLength);
-      const offset = ramSize - aligned;
-      if (RV64_KERNEL_OFFSET + savedImage.byteLength > offset) {
+      dtbOffset = ramSize - aligned;
+      if (RV64_KERNEL_OFFSET + savedImage.byteLength > dtbOffset) {
         throw new Error("Kernel + DTB do not fit in configured RAM");
       }
-      mem.set(savedDtb, offset);
-      dtbAddr = (RV64_RAM_BASE + offset) >>> 0;
+      mem.set(savedDtb, dtbOffset);
+    }
+
+    if (savedInitrd && savedInitrd.byteLength > 0) {
+      const initrdOff = savedInitrdAddr ? (savedInitrdAddr - RV64_RAM_BASE) : 0x04000000;
+      if (initrdOff < RV64_KERNEL_OFFSET + savedImage.byteLength || initrdOff + savedInitrd.byteLength > dtbOffset) {
+        throw new Error(`Initrd does not fit in RAM at 0x${(RV64_RAM_BASE + initrdOff).toString(16)}`);
+      }
+      mem.set(savedInitrd, initrdOff);
+    }
+
+    let dtbAddr = 0;
+    if (savedDtb && savedDtb.byteLength > 0) {
+      dtbAddr = (RV64_RAM_BASE + dtbOffset) >>> 0;
     }
 
     if (baseDisk && baseDisk.byteLength > 0) {
@@ -411,6 +425,8 @@ self.onmessage = async (ev) => {
       savedImage = new Uint8Array(msg.image);
       savedDtb = msg.dtb ? new Uint8Array(msg.dtb) : null;
       savedBios = msg.bios ? new Uint8Array(msg.bios) : null;
+      savedInitrd = msg.initrd ? new Uint8Array(msg.initrd) : null;
+      savedInitrdAddr = msg.initrdAddr || 0;
       savedRamMb = msg.ramMb || (arch === "rv64" ? 128 : 64);
 
       if (msg.disk) {

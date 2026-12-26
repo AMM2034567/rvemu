@@ -52,8 +52,8 @@ uint32_t rv64_uart_read(rv64_state_t *cpu, uint32_t offset) {
         return u->mcr;
     case 5: /* LSR */
         return 0x60u | (uart_rx_empty(u) ? 0x00u : 0x01u);
-    case 6:
-        return 0x00u; /* MSR */
+    case 6: /* MSR: DCD | DSR | CTS asserted */
+        return 0xB0u;
     case 7:
         return u->scr;
     default:
@@ -69,6 +69,14 @@ void rv64_uart_write(rv64_state_t *cpu, uint32_t offset, uint8_t val) {
     case 0:
         if (dlab) {
             u->dll = val;
+        } else if (u->mcr & 0x10u) {
+            /* MCR loopback mode: loop TX byte straight back into RX FIFO */
+            uint32_t next = (u->rx_head + 1u) & (RV64_UART_RX_CAP - 1u);
+            if (next != u->rx_tail) {
+                u->rx_buf[u->rx_head] = val;
+                u->rx_head = next;
+            }
+            rv64_uart_update_irq(cpu);
         } else {
             if (u->tx_cb) {
                 u->tx_cb(u->tx_userdata, val);

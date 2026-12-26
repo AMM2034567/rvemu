@@ -304,7 +304,14 @@ int main(int argc, char **argv) {
 
         uint32_t run_count = batch;
         if (max_insns > 0) {
-            if (cpu.instret >= max_insns) break;
+            if (cpu.instret >= max_insns) {
+                restore_term();
+                fprintf(stderr, "\n[rv64emu] hit max_insns=%llu pc=0x%llx priv=%u mie=0x%llx mip=0x%llx mstatus=0x%llx wfi=%d\n",
+                        (unsigned long long)cpu.instret, (unsigned long long)cpu.pc, cpu.priv,
+                        (unsigned long long)cpu.mie, (unsigned long long)cpu.mip,
+                        (unsigned long long)cpu.mstatus, (int)cpu.wfi);
+                break;
+            }
             uint64_t rem = max_insns - cpu.instret;
             if (rem < run_count) run_count = (uint32_t)rem;
         }

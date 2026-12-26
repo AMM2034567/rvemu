@@ -69,6 +69,14 @@ CLI 启动示例（不传 `--bios` 自动启用内置 SBI，传 `--bios fw_jump.
 .\build\rv64emu.exe Image --dtb virt.dtb --disk rootfs.ext2 --ram-mb 128
 ```
 
+## 直接引导官方 `.iso`（如 `alpine-standard-3.25.1-riscv64.iso`）
+
+网页端已内置零依赖 **ISO 9660 + Rock Ridge 解析器**（`web/iso.js`）与 **JS 设备树生成器**（`web/dtb.js`）：
+- 点击 **`Boot ISO…`** 或直接将 `.iso` 拖进终端窗口即可自动识别 `/boot/vmlinuz-*`、`/boot/initramfs-*` 和 `grub.cfg`/`extlinux.conf`；
+- 利用浏览器原生 `DecompressionStream("gzip")` 预解压内核与 `initramfs`（跳过内核内软件 gzip 解压，启动速度提升数倍）；
+- 自动将 `.iso` 以零拷贝方式挂载到 `virtio-blk`（`/dev/vda`）并生成匹配 QEMU `virt` 的 DTB 直接启动！
+- 已实测从官方原版 **`alpine-standard-3.25.1-riscv64.iso`（88.9 MiB）** 启动 **`Linux 7.3.9-0-lts`**，经 `Alpine Init` → `modloop-lts` → `switch_root` → `OpenRC` 完整进入 **`Welcome to Alpine Linux 3.25 / Kernel 7.3.9-0-lts on riscv64 (/dev/ttyS0)`**。
+
 ## 本地启动网页版
 
 ```powershell
