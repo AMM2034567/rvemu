@@ -28,6 +28,7 @@ let savedBios = null;
 let savedInitrd = null;
 let savedInitrdAddr = 0;
 let savedRamMb = 64;
+let isoLazyMode = false;
 
 /* In-memory Uint8Array OR lazy File/Blob (via FileReaderSync + LRU chunk cache)
  * + Copy-on-Write 512-byte sector overlay backed by IndexedDB. */
@@ -460,6 +461,11 @@ function tick() {
   if (status === STATUS_REBOOT) {
     flushCowToDb();
     self.postMessage({ type: "tx", text: `\r\n\x1b[36m[${arch}emu] guest requested reboot\x1b[0m\r\n` });
+    if (isoLazyMode) {
+      running = false;
+      self.postMessage({ type: "reboot_iso" });
+      return;
+    }
     loadAndReset();
     sendStats("running");
     loopTimer = setTimeout(tick, 0);
@@ -555,10 +561,25 @@ self.onmessage = async (ev) => {
       }
 
       loadAndReset();
+      isoLazyMode = Boolean(msg.diskFile);
+      if (isoLazyMode) {
+        // Release ~100 MiB+ of duplicate JS boot buffers; Reset/reboot re-reads from File handle.
+        savedImage = null;
+        savedInitrd = null;
+        savedDtb = null;
+        savedBios = null;
+      }
       running = true;
       sendStats("running");
       loopTimer = setTimeout(tick, 0);
     } else if (msg.type === "reset") {
+      if (isoLazyMode) {
+        running = false;
+        if (loopTimer) clearTimeout(loopTimer);
+        await flushCowToDb();
+        self.postMessage({ type: "reboot_iso" });
+        return;
+      }
       if (!wasm || !savedImage) return;
       running = false;
       if (loopTimer) clearTimeout(loopTimer);

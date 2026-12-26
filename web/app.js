@@ -458,8 +458,9 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=4");
+const worker = new Worker("worker.js?v=5");
 let selectedArch = "rv32";
+let currentIsoFile = null;
 let customImage = null;
 let customImageName = "";
 let customDtb = null;
@@ -535,6 +536,10 @@ worker.onmessage = (ev) => {
         : "";
       metricCow.textContent = `${msg.cowDirty} sec${stateTag}`;
     }
+  } else if (msg.type === "reboot_iso") {
+    if (currentIsoFile) {
+      bootIsoFile(currentIsoFile);
+    }
   } else if (msg.type === "error") {
     statusPill.textContent = "ERROR";
     statusPill.className = "pill fault";
@@ -549,6 +554,7 @@ function sendRxBytes(bytes) {
 }
 
 async function bootDemo() {
+  currentIsoFile = null;
   setArch("rv32");
   clearTerminal();
   writeTerminal("Loading built-in RV32IMA demo ROM...\r\n");
@@ -567,6 +573,7 @@ async function bootDemo() {
 
 function bootCustom() {
   if (!customImage) return;
+  currentIsoFile = null;
   clearTerminal();
   const ramMb = parseInt(ramSelect.value, 10) || (selectedArch === "rv64" ? 128 : 64);
   const imgCopy = customImage.slice(0);
@@ -621,6 +628,7 @@ function refreshCustomStatus(mode = "Ready") {
 }
 
 async function bootIsoFile(file) {
+  currentIsoFile = file;
   const prevRamMb = parseInt(ramSelect.value, 10) || 0;
   setArch("rv64");
   const ramMb = Math.max(256, prevRamMb);
