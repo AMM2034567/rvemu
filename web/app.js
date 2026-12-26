@@ -33,50 +33,78 @@ const ramSelect = document.getElementById("ram-select");
 
 const encoder = new TextEncoder();
 
-/* --- Lightweight ANSI text buffer with basic SGR/cursor/clear handling --- */
+/* --- Self-contained VT100/ANSI terminal buffer --- */
 const MAX_LINES = 600;
 let termLines = [[{ text: "", cls: "" }]];
 let curRow = 0;
 let curCol = 0;
+let savedRow = 0;
+let savedCol = 0;
 let curBold = false;
+let curDim = false;
+let curRev = false;
 let curFg = "";
 let curBg = "";
-let escState = "normal"; // normal | esc | csi
+let cursorVisible = true;
+let escState = "normal"; // normal | esc | esc_consume1 | csi | osc | osc_esc
 let csiBuf = "";
 let renderQueued = false;
 
 function currentClass() {
   const parts = [];
   if (curBold) parts.push("bold");
+  if (curDim) parts.push("dim");
+  if (curRev) parts.push("rev");
   if (curFg) parts.push(curFg);
   if (curBg) parts.push(curBg);
   return parts.join(" ");
+}
+
+function lineToCells(row) {
+  const cells = [];
+  for (const seg of termLines[row]) {
+    for (const c of seg.text) cells.push({ c, cls: seg.cls });
+  }
+  return cells;
+}
+
+function cellsToLine(cells) {
+  const segs = [];
+  for (const cell of cells) {
+    if (segs.length && segs[segs.length - 1].cls === cell.cls) {
+      segs[segs.length - 1].text += cell.c;
+    } else {
+      segs.push({ text: cell.c, cls: cell.cls });
+    }
+  }
+  return segs.length ? segs : [{ text: "", cls: "" }];
 }
 
 function lineToPlain(row) {
   return termLines[row].map((s) => s.text).join("");
 }
 
+function ensureRow(row) {
+  while (termLines.length <= row) {
+    termLines.push([{ text: "", cls: "" }]);
+  }
+  if (termLines.length > MAX_LINES) {
+    const drop = termLines.length - MAX_LINES;
+    termLines.splice(0, drop);
+    curRow = Math.max(0, curRow - drop);
+    savedRow = Math.max(0, savedRow - drop);
+  }
+}
+
 function writeCharAtCursor(ch) {
-  let line = lineToPlain(curRow);
+  ensureRow(curRow);
+  const line = lineToPlain(curRow);
   const cls = currentClass();
 
   if (curCol < line.length) {
-    // Simple overwrite at end-ish or rebuild spans cleanly
-    const chars = [];
-    for (const seg of termLines[curRow]) {
-      for (const c of seg.text) chars.push({ c, cls: seg.cls });
-    }
-    chars[curCol] = { c: ch, cls };
-    const rebuilt = [];
-    for (const cell of chars) {
-      if (rebuilt.length && rebuilt[rebuilt.length - 1].cls === cell.cls) {
-        rebuilt[rebuilt.length - 1].text += cell.c;
-      } else {
-        rebuilt.push({ text: cell.c, cls: cell.cls });
-      }
-    }
-    termLines[curRow] = rebuilt;
+    const cells = lineToCells(curRow);
+    cells[curCol] = { c: ch, cls };
+    termLines[curRow] = cellsToLine(cells);
   } else {
     const pad = curCol - line.length;
     const segs = termLines[curRow];
@@ -99,34 +127,84 @@ function writeCharAtCursor(ch) {
 
 function newLine() {
   curRow++;
-  if (curRow >= termLines.length) {
-    termLines.push([{ text: "", cls: "" }]);
-  }
-  if (termLines.length > MAX_LINES) {
-    const drop = termLines.length - MAX_LINES;
-    termLines.splice(0, drop);
-    curRow = Math.max(0, curRow - drop);
-  }
+  ensureRow(curRow);
 }
 
 function clearTerminal() {
   termLines = [[{ text: "", cls: "" }]];
   curRow = 0;
   curCol = 0;
+  cursorVisible = true;
   scheduleRender();
 }
 
+function parseCsiNums(params) {
+  if (!params) return [];
+  return params.split(";").map((x) => {
+    const v = parseInt(x, 10);
+    return Number.isNaN(v) ? 0 : v;
+  });
+}
+
+function eraseInLine(mode) {
+  ensureRow(curRow);
+  const cells = lineToCells(curRow);
+  if (mode === 0) {
+    cells.length = Math.min(cells.length, curCol);
+  } else if (mode === 1) {
+    const end = Math.min(cells.length, curCol + 1);
+    for (let i = 0; i < end; i++) cells[i] = { c: " ", cls: "" };
+  } else if (mode === 2) {
+    cells.length = 0;
+  }
+  termLines[curRow] = cellsToLine(cells);
+}
+
+function eraseInDisplay(mode) {
+  if (mode === 2 || mode === 3) {
+    termLines = [[{ text: "", cls: "" }]];
+    curRow = 0;
+    curCol = 0;
+    cursorVisible = true;
+    return;
+  }
+  ensureRow(curRow);
+  if (mode === 0) {
+    eraseInLine(0);
+    termLines.length = curRow + 1;
+  } else if (mode === 1) {
+    for (let r = 0; r < curRow; r++) {
+      termLines[r] = [{ text: "", cls: "" }];
+    }
+    eraseInLine(1);
+  }
+}
+
 function applySgr(params) {
-  const nums = params === "" ? [0] : params.split(";").map((x) => parseInt(x || "0", 10));
-  for (const n of nums) {
+  const nums = params === "" ? [0] : parseCsiNums(params);
+  for (let i = 0; i < nums.length; i++) {
+    const n = nums[i];
     if (n === 0) {
       curBold = false;
+      curDim = false;
+      curRev = false;
       curFg = "";
       curBg = "";
     } else if (n === 1) {
       curBold = true;
+    } else if (n === 2) {
+      curDim = true;
+    } else if (n === 7) {
+      curRev = true;
     } else if (n === 22) {
       curBold = false;
+      curDim = false;
+    } else if (n === 27) {
+      curRev = false;
+    } else if (n === 38 || n === 48) {
+      // Skip 256-color (38;5;N) and truecolor (38;2;R;G;B) arguments cleanly
+      if (nums[i + 1] === 5) i += 2;
+      else if (nums[i + 1] === 2) i += 4;
     } else if (n === 39) {
       curFg = "";
     } else if (n === 49) {
@@ -139,34 +217,113 @@ function applySgr(params) {
   }
 }
 
-function applyCsi(final, params) {
-  if (final === "m") {
-    applySgr(params);
-  } else if (final === "J") {
-    if (params === "2" || params === "3") {
-      clearTerminal();
+function applyCsi(final, rawParams) {
+  const isPrivate = rawParams.startsWith("?");
+  const params = isPrivate ? rawParams.slice(1) : rawParams;
+  const nums = parseCsiNums(params);
+  const p0 = nums[0] || 0;
+  const n1 = p0 || 1;
+
+  if (isPrivate) {
+    if (final === "h" && nums.includes(25)) cursorVisible = true;
+    else if (final === "l" && nums.includes(25)) cursorVisible = false;
+    return;
+  }
+
+  switch (final) {
+    case "m":
+      applySgr(params);
+      break;
+    case "J":
+      eraseInDisplay(p0);
+      break;
+    case "K":
+      eraseInLine(p0);
+      break;
+    case "H":
+    case "f": {
+      const r = Math.max(1, nums[0] || 1) - 1;
+      const c = Math.max(1, nums[1] || 1) - 1;
+      curRow = Math.min(r, MAX_LINES - 1);
+      ensureRow(curRow);
+      curCol = c;
+      break;
     }
-  } else if (final === "H" || final === "f") {
-    if (!params || params === "1;1") {
-      curRow = 0;
+    case "A":
+      curRow = Math.max(0, curRow - n1);
+      break;
+    case "B":
+      curRow = Math.min(MAX_LINES - 1, curRow + n1);
+      ensureRow(curRow);
+      break;
+    case "C":
+      curCol += n1;
+      break;
+    case "D":
+      curCol = Math.max(0, curCol - n1);
+      break;
+    case "E": // Cursor Next Line
+      curRow = Math.min(MAX_LINES - 1, curRow + n1);
+      ensureRow(curRow);
       curCol = 0;
+      break;
+    case "F": // Cursor Previous Line
+      curRow = Math.max(0, curRow - n1);
+      curCol = 0;
+      break;
+    case "G":
+      curCol = Math.max(0, n1 - 1);
+      break;
+    case "d":
+      curRow = Math.min(Math.max(0, n1 - 1), MAX_LINES - 1);
+      ensureRow(curRow);
+      break;
+    case "X": { // Erase characters (without moving cursor)
+      ensureRow(curRow);
+      const cells = lineToCells(curRow);
+      const end = Math.min(cells.length, curCol + n1);
+      for (let i = curCol; i < end; i++) cells[i] = { c: " ", cls: "" };
+      termLines[curRow] = cellsToLine(cells);
+      break;
     }
-  } else if (final === "K") {
-    // Erase to end of line
-    const chars = [];
-    for (const seg of termLines[curRow]) {
-      for (const c of seg.text) chars.push({ c, cls: seg.cls });
+    case "P": { // Delete characters
+      ensureRow(curRow);
+      const cells = lineToCells(curRow);
+      cells.splice(curCol, n1);
+      termLines[curRow] = cellsToLine(cells);
+      break;
     }
-    chars.length = Math.min(chars.length, curCol);
-    const rebuilt = [];
-    for (const cell of chars) {
-      if (rebuilt.length && rebuilt[rebuilt.length - 1].cls === cell.cls) {
-        rebuilt[rebuilt.length - 1].text += cell.c;
-      } else {
-        rebuilt.push({ text: cell.c, cls: cell.cls });
-      }
+    case "@": { // Insert blank characters
+      ensureRow(curRow);
+      const cells = lineToCells(curRow);
+      while (cells.length < curCol) cells.push({ c: " ", cls: "" });
+      const blanks = Array.from({ length: n1 }, () => ({ c: " ", cls: "" }));
+      cells.splice(curCol, 0, ...blanks);
+      termLines[curRow] = cellsToLine(cells);
+      break;
     }
-    termLines[curRow] = rebuilt.length ? rebuilt : [{ text: "", cls: "" }];
+    case "L": { // Insert blank lines
+      ensureRow(curRow);
+      const blanks = Array.from({ length: n1 }, () => [{ text: "", cls: "" }]);
+      termLines.splice(curRow, 0, ...blanks);
+      if (termLines.length > MAX_LINES) termLines.length = MAX_LINES;
+      break;
+    }
+    case "M": { // Delete lines
+      ensureRow(curRow);
+      termLines.splice(curRow, n1);
+      if (termLines.length === 0) termLines.push([{ text: "", cls: "" }]);
+      if (curRow >= termLines.length) curRow = termLines.length - 1;
+      break;
+    }
+    case "s":
+      savedRow = curRow;
+      savedCol = curCol;
+      break;
+    case "u":
+      curRow = Math.min(savedRow, termLines.length - 1);
+      curCol = savedCol;
+      break;
   }
 }
 
@@ -193,19 +350,71 @@ function writeTerminal(text) {
       if (ch === "[") {
         escState = "csi";
         csiBuf = "";
+      } else if (ch === "]") {
+        escState = "osc";
+      } else if (ch === "c") {
+        // RIS: Reset to Initial State
+        curBold = false;
+        curDim = false;
+        curRev = false;
+        curFg = "";
+        curBg = "";
+        clearTerminal();
+        escState = "normal";
+      } else if (ch === "7") {
+        savedRow = curRow;
+        savedCol = curCol;
+        escState = "normal";
+      } else if (ch === "8") {
+        curRow = Math.min(savedRow, termLines.length - 1);
+        curCol = savedCol;
+        escState = "normal";
+      } else if (ch === "D") {
+        newLine();
+        escState = "normal";
+      } else if (ch === "M") {
+        if (curRow > 0) curRow--;
+        escState = "normal";
+      } else if (ch === "(" || ch === ")" || ch === "*" || ch === "+" || ch === "#" || ch === "%") {
+        // Consume 1 trailing designator byte (e.g., ESC ( B, ESC ) 0, ESC % G)
+        escState = "esc_consume1";
       } else {
         escState = "normal";
       }
+    } else if (escState === "esc_consume1") {
+      escState = "normal";
     } else if (escState === "csi") {
       if (ch >= "@" && ch <= "~") {
         applyCsi(ch, csiBuf);
         escState = "normal";
-      } else {
+      } else if (csiBuf.length < 64) {
         csiBuf += ch;
+      } else {
+        escState = "normal";
       }
+    } else if (escState === "osc") {
+      if (ch === "\x07") {
+        escState = "normal";
+      } else if (ch === "\x1b") {
+        escState = "osc_esc";
+      }
+    } else if (escState === "osc_esc") {
+      escState = ch === "\\" ? "normal" : "osc";
     }
   }
   scheduleRender();
+}
+
+function appendStyledRun(frag, text, cls) {
+  if (!text) return;
+  if (cls) {
+    const span = document.createElement("span");
+    span.className = cls;
+    span.textContent = text;
+    frag.appendChild(span);
+  } else {
+    frag.appendChild(document.createTextNode(text));
+  }
 }
 
 function scheduleRender() {
@@ -215,22 +424,24 @@ function scheduleRender() {
     renderQueued = false;
     const frag = document.createDocumentFragment();
     for (let r = 0; r < termLines.length; r++) {
-      const segs = termLines[r];
-      for (const seg of segs) {
-        if (!seg.text) continue;
-        if (seg.cls) {
-          const span = document.createElement("span");
-          span.className = seg.cls;
-          span.textContent = seg.text;
-          frag.appendChild(span);
-        } else {
-          frag.appendChild(document.createTextNode(seg.text));
-        }
-      }
-      if (r === curRow) {
+      if (r === curRow && cursorVisible) {
+        const cells = lineToCells(r);
+        while (cells.length < curCol) cells.push({ c: " ", cls: "" });
+        const before = cellsToLine(cells.slice(0, curCol));
+        for (const seg of before) appendStyledRun(frag, seg.text, seg.cls);
+
         const cursor = document.createElement("span");
         cursor.className = "cursor";
+        if (curCol < cells.length) {
+          cursor.textContent = cells[curCol].c;
+          cursor.classList.add("cursor-over");
+        }
         frag.appendChild(cursor);
+
+        const after = cellsToLine(cells.slice(curCol + 1));
+        for (const seg of after) appendStyledRun(frag, seg.text, seg.cls);
+      } else {
+        for (const seg of termLines[r]) appendStyledRun(frag, seg.text, seg.cls);
       }
       if (r < termLines.length - 1) {
         frag.appendChild(document.createTextNode("\n"));
@@ -238,7 +449,11 @@ function scheduleRender() {
     }
     termEl.textContent = "";
     termEl.appendChild(frag);
-    termWrap.scrollTop = termWrap.scrollHeight;
+    if (curRow === 0 && termLines.length <= 2) {
+      termWrap.scrollTop = 0;
+    } else if (curRow >= termLines.length - 2) {
+      termWrap.scrollTop = termWrap.scrollHeight;
+    }
   });
 }
 

@@ -251,6 +251,15 @@ html, body {
   animation: blink 1.1s steps(1) infinite;
 }
 
+.cursor.cursor-over {
+  width: auto;
+  color: #06121f;
+  vertical-align: baseline;
+}
+
+.dim { opacity: 0.62; }
+.rev { background: #dce3f0; color: #07090d; }
+
 @keyframes blink {
   50% { opacity: 0.15; }
 }
