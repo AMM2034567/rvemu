@@ -29,13 +29,13 @@ jobs:
           sudo apt-get install -y --no-install-recommends clang lld llvm
 
       - name: Build & run unit tests (RV32IMA + RV64IMAC)
-        run: make test
+        run: make CC=clang test
 
       - name: Build native CLIs
-        run: make cli
+        run: make CC=clang cli
 
       - name: Build standalone WebAssembly modules & demo ROM
-        run: make wasm demo
+        run: make CC=clang wasm demo
 
       - name: Check JS syntax
         run: |

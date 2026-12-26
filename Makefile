@@ -37,7 +37,7 @@ wasm:
 
 demo: build
 	$(CC) --target=riscv32-unknown-elf -march=rv32ima_zicsr -mabi=ilp32 \
-		-O2 -Wall -Wextra -ffreestanding -nostdlib -fno-builtin \
+		-O2 -Wall -Wextra -ffreestanding -nostdlib -fno-builtin -fuse-ld=lld \
 		-T guest/link.ld guest/start.S guest/demo.c -o build/demo.elf
 	$(OBJCOPY) -O binary build/demo.elf web/demo.bin
 
