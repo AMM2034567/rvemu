@@ -55,7 +55,8 @@ jobs:
               e.emu_run(30000);
               const n = e.emu_uart_drain_tx(4096);
               const tx = Buffer.from(e.memory.buffer, e.emu_tx_ptr(), n).toString("utf8");
-              if (!tx.includes("riscv:/#")) throw new Error("demo prompt missing: " + tx);
+              const plain = tx.replace(/\x1b\[[0-9;]*m/g, "");
+              if (!plain.includes("riscv:/#")) throw new Error("demo prompt missing: " + tx);
               console.log("rv32emu.wasm smoke OK (" + fs.statSync("web/rv32emu.wasm").size + " B)");
             });
           '
