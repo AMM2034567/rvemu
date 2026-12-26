@@ -454,8 +454,15 @@ async function bootIsoFile(file) {
     }
     writeTerminal(`Bootargs     : ${bootargs}\r\n`);
 
+    const neededRamMb = (initrdBytes && (unpacked.bytes.byteLength + initrdBytes.byteLength) > 48 * 1024 * 1024) ? 512 : 256;
+    const effectiveRamMb = Math.max(neededRamMb, ramMb);
+    if (effectiveRamMb !== ramMb) {
+      ramSelect.value = String(effectiveRamMb);
+      writeTerminal(`Auto-sized   : ${effectiveRamMb} MiB RAM (needed for ${(initrdBytes.byteLength / (1024 * 1024)).toFixed(1)} MiB initrd tmpfs)\r\n`);
+    }
+
     const dtbBytes = rvemuDtb.buildRv64VirtDtb({
-      ramMb,
+      ramMb: effectiveRamMb,
       isa: "rv64imafdc",
       bootargs,
       initrdStart: initrdAddr,
@@ -486,7 +493,7 @@ async function bootIsoFile(file) {
       transfers.push(iBuf);
     }
 
-    writeTerminal(`Booting RV64GC with ${ramMb} MiB RAM (direct ISO mode, zero-copy disk)...\r\n\r\n`);
+    writeTerminal(`Booting RV64GC with ${effectiveRamMb} MiB RAM (direct ISO mode, zero-copy disk)...\r\n\r\n`);
     worker.postMessage(
       {
         type: "boot",
@@ -499,7 +506,7 @@ async function bootIsoFile(file) {
         disk: isoBuf,
         diskName: file.name,
         clearDisk: false,
-        ramMb,
+        ramMb: effectiveRamMb,
       },
       transfers
     );
