@@ -74,8 +74,27 @@ let curFgColor = "";
 let curBgColor = "";
 let cursorVisible = true;
 let escState = "normal"; // normal | esc | esc_consume1 | csi | osc | osc_esc
+let escDesignator = "";
+let g0Charset = "B"; // "B" ASCII | "0" DEC Special Graphics
+let g1Charset = "B";
+let activeGl = 0;    // 0 = G0 (SI), 1 = G1 (SO)
 let csiBuf = "";
 let renderQueued = false;
+
+const DEC_SPECIAL_GRAPHICS = {
+  _: " ", "`": "◆", a: "▒", b: "␉", c: "␌", d: "␍", e: "␊", f: "°",
+  g: "±", h: "␤", i: "␋", j: "┘", k: "┐", l: "┌", m: "└", n: "┼",
+  o: "⎺", p: "⎻", q: "─", r: "⎼", s: "⎽", t: "├", u: "┤", v: "┴",
+  w: "┬", x: "│", y: "≤", z: "≥", "{": "π", "|": "≠", "}": "£", "~": "·",
+};
+
+function mapTerminalChar(ch) {
+  const cs = activeGl === 1 ? g1Charset : g0Charset;
+  if (cs === "0" && Object.prototype.hasOwnProperty.call(DEC_SPECIAL_GRAPHICS, ch)) {
+    return DEC_SPECIAL_GRAPHICS[ch];
+  }
+  return ch;
+}
 
 const ANSI_16_HEX = [
   "#4b5563", "#f87171", "#4ade80", "#fbbf24",
@@ -487,11 +506,15 @@ function writeTerminal(text) {
         newLine();
       } else if (ch === "\b") {
         if (curCol > 0) curCol--;
+      } else if (ch === "\x0e") { // SO: select G1
+        activeGl = 1;
+      } else if (ch === "\x0f") { // SI: select G0
+        activeGl = 0;
       } else if (ch === "\t") {
         const spaces = 8 - (curCol % 8);
         for (let s = 0; s < spaces; s++) writeCharAtCursor(" ");
       } else if (ch >= " ") {
-        writeCharAtCursor(ch);
+        writeCharAtCursor(mapTerminalChar(ch));
       }
     } else if (escState === "esc") {
       if (ch === "[") {
@@ -502,6 +525,9 @@ function writeTerminal(text) {
       } else if (ch === "c") {
         // RIS: Reset to Initial State
         resetSgr();
+        g0Charset = "B";
+        g1Charset = "B";
+        activeGl = 0;
         clearTerminal();
         escState = "normal";
       } else if (ch === "7") {
@@ -519,12 +545,16 @@ function writeTerminal(text) {
         if (curRow > 0) curRow--;
         escState = "normal";
       } else if (ch === "(" || ch === ")" || ch === "*" || ch === "+" || ch === "#" || ch === "%") {
-        // Consume 1 trailing designator byte (e.g., ESC ( B, ESC ) 0, ESC % G)
+        // Consume 1 trailing designator byte (e.g., ESC ( 0, ESC ) 0, ESC ( B, ESC % G)
+        escDesignator = ch;
         escState = "esc_consume1";
       } else {
         escState = "normal";
       }
     } else if (escState === "esc_consume1") {
+      if (escDesignator === "(") g0Charset = ch;
+      else if (escDesignator === ")") g1Charset = ch;
+      escDesignator = "";
       escState = "normal";
     } else if (escState === "csi") {
       if (ch >= "@" && ch <= "~") {
