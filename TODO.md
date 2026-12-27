@@ -1,0 +1,58 @@
+# rvemu TODO
+
+> 纯手搓浏览器端 RISC-V（RV32IMA / RV64GC）虚拟机后续计划清单。
+
+## 已完成里程碑
+
+- [x] RV32IMA + bare-metal `demo.bin`
+- [x] RV64GC（IMAFDC）+ Sv39 MMU + PLIC + CLINT + 16550 UART + 内置 SBI
+- [x] 解释器性能爆改（`dcache` + 2048-entry TLB + `tlb_gen` + `MessageChannel` 调度 + `-O3 -flto`），实机 Alpine 冷启动 ~56s
+- [x] Alpine Linux 3.25.1 ISO 直启 + `FileReaderSync` 按扇区懒加载 + 启动缓冲释放
+- [x] 双 `virtio-blk`（`/dev/vda` CoW 或只读 ISO、`/dev/vdb` 稀疏持久化盘）+ IndexedDB 持久化
+- [x] 终端增强：VT100/ANSI、256 色 & 24-bit 真彩色、手机软键盘与中文 IME
+- [x] `virtio-net` + 纯 JS TCP/IP 协议栈 + Node.js / 独立 C 版 WebSocket Relay（`rvemu-net-relay.exe`）
+- [x] 图形界面 Phase 1：`simple-framebuffer`（800×600 `a8r8g8b8`）+ `Term / FB / Split` 视图
+- [x] 图形界面 Phase 2：双 `virtio-input`（键盘 + 绝对坐标数位板/鼠标），浏览器实测跑通 **Xorg + JWM + `xterm`**
+- [x] `goldfish-rtc` 实时时钟（`0x00101000`，IRQ 11），消除 `clock skew detected!` 并打通 **HTTPS / TLS**（`wget`、`apk update`）
+
+---
+
+## 待办事项
+
+### 1. 存储与持久化
+- [ ] **Alpine 持久化桌面 / 系统**（刷新页面不丢已装软件包）
+  - 方案 A：`/dev/vdb` 存放 `apk` 本地缓存、`lbu` 配置或一键启动脚本（保留 ISO 启动，秒装本地包）
+  - 方案 B：直接安装到 `/dev/vdb` ext4 根盘，或制作现成桌面镜像通过 `Load Disk…` 启动
+- [ ] **虚拟盘 UI 增强**
+  - `vdisk-select` 增加 `512 MiB` / `1 GiB` 选项
+  - 增加 `Wipe vdb` 按钮（目前 `Clear CoW` 仅清理 `vda` CoW 覆盖层）
+  - 支持导出 / 导入虚拟盘镜像（`.img` 备份）
+- [ ] **极简浏览器文件管理器**：方便往虚拟盘拖入或导出文件
+
+### 2. 图形界面与交互
+- [ ] **一键桌面脚本 & 文档整理**（记住已踩过的坑）
+  - 先单独 `apk add --no-cache eudev`，避免先装 `xorg-server` 后卡在 `llvm23-libs` 依赖循环
+  - **不要**在串口里跑 `udevadm settle`（可能卡在内核等待），用 `udevadm trigger --action=add --subsystem-match=input` 即可
+  - 必装 **`font-dejavu`**（JWM 默认主题依赖 `Sans-12:bold`）
+  - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`
+- [ ] **RAM 下拉菜单增加 `1024 MiB RAM`**（方便安装 `llvm23-libs` 等大体积软件包）
+- [ ] **Framebuffer 体验优化**：支持分辨率切换（如 `640×480` / `800×600` / `1024×768`）与全屏按钮
+- [ ] **GUI Phase 3 评估**：`virtio-gpu` 2D（已确认 Alpine 7.3.9 内核带 `CONFIG_DRM_VIRTIO_GPU=m`）
+- [ ] 排查 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（`keydown` + `input` 边界处理）
+- [ ] Canvas 输入增强：检查 `Shift`/组合键与手机触摸拖拽体验
+
+### 3. 网络体验
+- [ ] **优化联网方案**：评估无本地 relay 方案（`web/net.js` 已预留 `createWispTransport` 扩展口，可接 Wisp / 公共中继或内网说明）
+- [ ] **Relay 打包分发**：通过 GitHub Actions Release 自动产出 Windows / Linux / macOS 版 `rvemu-net-relay`
+- [ ] 排查 Fastly 单个边缘节点（`151.101.2.132:443`）偶发 TLS 建连后卡住的问题
+
+### 4. 更多发行版 & 系统特性
+- [ ] 尝试启动 **Debian riscv64**
+- [ ] 尝试 **LFS (Linux From Scratch) riscv64**
+- [ ] 完善独立 **OpenSBI** BIOS 引导链路与回归测试
+
+### 5. 性能与工程质量
+- [ ] **手机端性能优化**：进一步降低每指令开销，提升冷启动速度
+- [ ] 评估更激进的解释器 / 动态翻译优化（superblock / Wasm JIT 实验）
+- [ ] 清理 Windows MSVC 编译 `tests/test_rv64.c`、`src/rv64/main_cli.c` 时的 `strcpy` / `fopen` 弃用警告
+- [ ] 升级 `.github/workflows/pages.yml` 中的 Actions，消除 `Node.js 20 is deprecated` 提示
