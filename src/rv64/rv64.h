@@ -12,6 +12,8 @@ extern "C" {
 /* Standard QEMU virt-compatible physical memory map */
 #define RV64_SYSCON_BASE     0x00100000ull
 #define RV64_SYSCON_SIZE     0x00001000ull
+#define RV64_RTC_BASE        0x00101000ull
+#define RV64_RTC_SIZE        0x00001000ull
 #define RV64_CLINT_BASE      0x02000000ull
 #define RV64_CLINT_SIZE      0x00010000ull
 #define RV64_PLIC_BASE       0x0C000000ull
@@ -39,6 +41,7 @@ extern "C" {
 #define RV64_IRQ_VIRTIO_INPUT0 4u
 #define RV64_IRQ_VIRTIO_INPUT1 5u
 #define RV64_IRQ_UART          10u
+#define RV64_IRQ_RTC           11u
 #define RV64_PLIC_NUM_IRQS   32u
 
 /* Syscon magic values */
@@ -281,6 +284,19 @@ typedef struct {
     uint16_t last_avail_idx;
 } rv64_virtio_blk_t;
 
+/* Google Goldfish RTC state (compatible = "google,goldfish-rtc") */
+typedef struct {
+    bool enabled;
+    uint64_t base_ns;       /* UNIX epoch nanoseconds when start_mtime was captured */
+    uint64_t start_mtime;   /* cpu->mtime snapshot (10 MHz => 100 ns/tick) */
+    uint64_t latched_ns;    /* High 32 bits latched on TIME_LOW read */
+    uint64_t set_high;      /* Pending high 32 bits written to TIME_HIGH */
+    uint64_t alarm_ns;
+    bool alarm_armed;
+    bool irq_enabled;
+    bool irq_pending;
+} rv64_rtc_t;
+
 /* Main RV64IMAC CPU + machine state */
 typedef struct rv64_state {
     uint64_t regs[32];
@@ -356,6 +372,7 @@ typedef struct rv64_state {
     /* Peripherals */
     rv64_plic_t plic;
     rv64_uart_t uart;
+    rv64_rtc_t rtc;
     rv64_virtio_blk_t blk[RV64_MAX_VIRTIO_BLK];
     rv64_virtio_net_t net;
     rv64_virtio_input_t input[RV64_MAX_VIRTIO_INPUT];
@@ -434,6 +451,7 @@ bool rv64_net_push_rx(rv64_state_t *cpu, const uint8_t *frame, uint32_t len);
 void rv64_attach_input(rv64_state_t *cpu, uint32_t slot, bool is_tablet);
 bool rv64_input_push_event(rv64_state_t *cpu, uint32_t slot, uint16_t type, uint16_t code, uint32_t value);
 void rv64_attach_fb(rv64_state_t *cpu, uint8_t *fb, uint64_t size, uint32_t width, uint32_t height);
+void rv64_rtc_set_ns(rv64_state_t *cpu, uint64_t epoch_ns);
 bool rv64_uart_push_rx(rv64_state_t *cpu, uint8_t ch);
 uint32_t rv64_uart_pop_tx(rv64_state_t *cpu, uint8_t *out, uint32_t max_len);
 void rv64_advance_timer(rv64_state_t *cpu, uint64_t elapsed_ticks);
@@ -483,6 +501,10 @@ void rv64_virtio_input_reset(rv64_state_t *cpu, uint32_t slot);
 void rv64_virtio_input_reset_all(rv64_state_t *cpu);
 uint32_t rv64_virtio_input_read(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size);
 void rv64_virtio_input_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size, uint32_t val);
+
+/* Internal Goldfish RTC interface */
+void rv64_rtc_reset(rv64_state_t *cpu);
+void rv64_rtc_update_irq(rv64_state_t *cpu);
 
 /* Internal built-in SBI handler */
 void rv64_sbi_handle_ecall(rv64_state_t *cpu);

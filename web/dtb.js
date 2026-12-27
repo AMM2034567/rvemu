@@ -117,6 +117,7 @@
     enableNet = false,
     enableFb = false,
     enableInput = false,
+    enableRtc = false,
     fbWidth = 800,
     fbHeight = 600,
   } = {}) {
@@ -205,6 +206,15 @@
     f.propU32("offset", 0);
     f.propU32("value", 0x7777);
     f.endNode();
+
+    if (enableRtc) {
+      f.beginNode("rtc@101000");
+      f.propStr("compatible", "google,goldfish-rtc");
+      f.propU32("reg", 0, 0x00101000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 11);
+      f.endNode();
+    }
 
     f.beginNode("clint@2000000");
     f.propStr("compatible", "sifive,clint0", "riscv,clint0");

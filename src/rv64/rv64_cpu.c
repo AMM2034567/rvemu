@@ -567,6 +567,8 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     uint64_t fb_size = cpu->fb_size;
     uint32_t fb_w = cpu->fb_width;
     uint32_t fb_h = cpu->fb_height;
+    bool rtc_enabled = cpu->rtc.enabled;
+    uint64_t rtc_base_ns = cpu->rtc.base_ns;
 
     rv64_memzero(cpu, sizeof(*cpu));
     cpu->ram = ram;
@@ -596,6 +598,8 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     cpu->fb_size = fb_size;
     cpu->fb_width = fb_w;
     cpu->fb_height = fb_h;
+    cpu->rtc.enabled = rtc_enabled;
+    cpu->rtc.base_ns = rtc_base_ns;
     if (fb && fb_size > 0) {
         rv64_memzero(fb, (size_t)fb_size);
         cpu->fb_dirty = true;
@@ -603,6 +607,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
 
     rv64_plic_reset(cpu);
     rv64_uart_reset(cpu);
+    rv64_rtc_reset(cpu);
     rv64_virtio_blk_reset_all(cpu);
     rv64_virtio_net_reset(cpu);
     rv64_virtio_input_reset_all(cpu);
@@ -705,6 +710,9 @@ void rv64_advance_timer(rv64_state_t *cpu, uint64_t elapsed_ticks) {
     if (cpu->use_builtin_sbi && cpu->sbi_timer_enabled && cpu->mtime >= cpu->sbi_mtimecmp) {
         cpu->mip |= RV64_MIP_STIP;
         cpu->wfi = false;
+    }
+    if (cpu->rtc.enabled && cpu->rtc.alarm_armed) {
+        rv64_rtc_update_irq(cpu);
     }
 }
 

@@ -602,7 +602,7 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=12");
+      const resp = await fetch("rv64emu.wasm?v=13");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -727,6 +727,10 @@ function loadAndReset() {
     }
     if (wasm.emu_input_attach) {
       wasm.emu_input_attach(1);
+    }
+    if (wasm.emu_rtc_set_ns) {
+      const ns = BigInt(Date.now()) * 1000000n;
+      wasm.emu_rtc_set_ns(Number(ns & 0xffffffffn) >>> 0, Number(ns >> 32n) >>> 0);
     }
 
     const startPc = (savedBios && savedBios.byteLength > 0)

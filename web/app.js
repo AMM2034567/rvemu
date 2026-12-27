@@ -602,7 +602,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=12");
+const worker = new Worker("worker.js?v=13");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -657,7 +657,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "49.0 KB C→Wasm · dcache + blk + net + fb + input"
+    ? "50.3 KB C→Wasm · dcache + blk + net + fb + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
@@ -675,7 +675,7 @@ function setArch(nextArch) {
   }
   ramSelect.value = is64 ? "128" : "64";
   mmioFooter.textContent = is64
-    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000 · input 0x10004000/5000"
+    ? "MMIO: Syscon 0x100000 · RTC 0x101000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000 · input 0x10004000/5000"
     : "MMIO: UART 0x10000000 · CLINT 0x11000000 · Syscon 0x11100000 · RAM 0x80000000";
   refreshCustomStatus();
 }
@@ -923,6 +923,7 @@ async function bootIsoFile(file) {
       enableNet: true,
       enableFb: true,
       enableInput: true,
+      enableRtc: true,
       fbWidth: 800,
       fbHeight: 600,
     });

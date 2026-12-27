@@ -30,6 +30,20 @@ static uint64_t now_us(void) {
 #endif
 }
 
+static uint64_t now_epoch_ns(void) {
+#ifdef _WIN32
+    FILETIME ft;
+    GetSystemTimeAsFileTime(&ft);
+    uint64_t t = ((uint64_t)ft.dwHighDateTime << 32) | (uint64_t)ft.dwLowDateTime;
+    const uint64_t win_to_unix_100ns = 116444736000000000ULL;
+    return (t > win_to_unix_100ns) ? (t - win_to_unix_100ns) * 100ULL : 0ULL;
+#else
+    struct timespec ts;
+    clock_gettime(CLOCK_REALTIME, &ts);
+    return (uint64_t)ts.tv_sec * 1000000000ULL + (uint64_t)ts.tv_nsec;
+#endif
+}
+
 static void host_sleep_ms(uint32_t ms) {
 #ifdef _WIN32
     Sleep(ms);
@@ -280,6 +294,7 @@ int main(int argc, char **argv) {
         rv64_attach_blk(&cpu, &be);
     }
 
+    rv64_rtc_set_ns(&cpu, now_epoch_ns());
     rv64_reset(&cpu, start_pc, dtb_addr, bios == NULL);
 
     if (use_raw) setup_term();
@@ -330,7 +345,8 @@ int main(int argc, char **argv) {
             rv64_load_bytes(&cpu, kernel_addr, img, img_len);
             if (initrd) rv64_load_bytes(&cpu, initrd_addr, initrd, initrd_len);
             if (dtb) rv64_load_bytes(&cpu, dtb_addr, dtb, dtb_len);
-            rv64_reset(&cpu, start_pc, dtb_addr, bios == NULL);
+            rv64_rtc_set_ns(&cpu, now_epoch_ns());
+    rv64_reset(&cpu, start_pc, dtb_addr, bios == NULL);
             fprintf(stderr, "\n[rv64emu] guest reboot\n");
         } else if (st == RV64_STATUS_FAULT) {
             restore_term();

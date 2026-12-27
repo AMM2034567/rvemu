@@ -814,6 +814,49 @@ static void test_virtio_input_and_plic(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_virtio_input_and_plic\n");
 }
 
+static void test_goldfish_rtc(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    /* 2026-12-27T15:00:00Z = 1798383600 s */
+    const uint64_t base_ns = 1798383600ull * 1000000000ull;
+    rv64_rtc_set_ns(&cpu, base_ns);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    /* Advance 2.5 seconds at 10 MHz = 25,000,000 ticks */
+    rv64_advance_timer(&cpu, 25000000ull);
+    uint64_t lo = 0, hi = 0;
+    CHECK(rv64_phys_read(&cpu, RV64_RTC_BASE + 0x00, 4, &lo), "rtc read TIME_LOW");
+    CHECK(rv64_phys_read(&cpu, RV64_RTC_BASE + 0x04, 4, &hi), "rtc read TIME_HIGH");
+    uint64_t got_ns = (hi << 32) | lo;
+    CHECK(got_ns == base_ns + 2500000000ull, "rtc advanced exactly 2.5s");
+
+    /* Enable PLIC IRQ 11 and test alarm firing + clear */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + RV64_IRQ_RTC * 4u, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x2080, 4, 1u << RV64_IRQ_RTC);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201000, 4, 0);
+
+    uint64_t alarm_ns = got_ns + 1000000000ull; /* +1s */
+    rv64_phys_write(&cpu, RV64_RTC_BASE + 0x10, 4, 1); /* IRQ_ENABLED */
+    rv64_phys_write(&cpu, RV64_RTC_BASE + 0x0C, 4, (uint32_t)(alarm_ns >> 32));
+    rv64_phys_write(&cpu, RV64_RTC_BASE + 0x08, 4, (uint32_t)(alarm_ns & 0xFFFFFFFFull));
+    uint64_t v = 0;
+    CHECK(rv64_phys_read(&cpu, RV64_RTC_BASE + 0x18, 4, &v) && v == 1u, "rtc alarm armed");
+    rv64_advance_timer(&cpu, 10000000ull); /* +1s */
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == RV64_IRQ_RTC, "rtc raised IRQ 11");
+    rv64_phys_write(&cpu, RV64_RTC_BASE + 0x1C, 4, 1); /* CLEAR_INTERRUPT */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, RV64_IRQ_RTC);
+
+    /* Test guest setting time via TIME_HIGH then TIME_LOW */
+    const uint64_t new_ns = 1800000000ull * 1000000000ull;
+    rv64_phys_write(&cpu, RV64_RTC_BASE + 0x04, 4, (uint32_t)(new_ns >> 32));
+    rv64_phys_write(&cpu, RV64_RTC_BASE + 0x00, 4, (uint32_t)(new_ns & 0xFFFFFFFFull));
+    CHECK(rv64_phys_read(&cpu, RV64_RTC_BASE + 0x00, 4, &lo), "rtc read new low");
+    CHECK(rv64_phys_read(&cpu, RV64_RTC_BASE + 0x04, 4, &hi), "rtc read new high");
+    CHECK(((hi << 32) | lo) == new_ns, "rtc set_time OK");
+
+    printf("PASS: test_goldfish_rtc\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -828,6 +871,7 @@ int main(void) {
     test_virtio_net_and_plic(ram, ram_size);
     test_simple_framebuffer(ram, ram_size);
     test_virtio_input_and_plic(ram, ram_size);
+    test_goldfish_rtc(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
     test_dcache_fencei_and_tlb_gen(ram, ram_size);
 

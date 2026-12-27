@@ -152,6 +152,12 @@ int emu_input_push(uint32_t slot, uint32_t type, uint32_t code, uint32_t value) 
     return rv64_input_push_event(&g_cpu, slot, (uint16_t)type, (uint16_t)code, value) ? 1 : 0;
 }
 
+WASM_EXPORT("emu_rtc_set_ns")
+void emu_rtc_set_ns(uint32_t ns_lo, uint32_t ns_hi) {
+    uint64_t epoch_ns = (uint64_t)ns_lo | ((uint64_t)ns_hi << 32);
+    rv64_rtc_set_ns(&g_cpu, epoch_ns);
+}
+
 WASM_EXPORT("emu_ram_ptr")
 uint32_t emu_ram_ptr(void) { return (uint32_t)(uintptr_t)g_ram; }
 
