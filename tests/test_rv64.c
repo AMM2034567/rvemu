@@ -163,6 +163,30 @@ static void test_sv39_mmu(uint8_t *ram, uint64_t ram_size) {
     cpu.satp = (8ull << 60) | (root_pa >> 12);
     rv64_tlb_flush_all(&cpu);
 
+    /* Verify CSR_SATP WARL: unsupported modes (Sv48=9, Sv57=10) are ignored */
+    {
+        uint64_t expected_satp = cpu.satp;
+        uint32_t satp_probe[] = {
+            0x18051073u, /* csrw satp, a0 (Sv57=10) */
+            0x180025f3u, /* csrr a1, satp */
+            0x18061073u, /* csrw satp, a2 (Sv48=9) */
+            0x180026f3u, /* csrr a3, satp */
+            0x00100073u, /* ebreak */
+        };
+        rv64_load_bytes(&cpu, 0x80030000ull, (const uint8_t *)satp_probe, sizeof(satp_probe));
+        cpu.pc = 0x80030000ull;
+        cpu.regs[10] = (10ull << 60) | (root_pa >> 12);
+        cpu.regs[12] = (9ull << 60) | (root_pa >> 12);
+        cpu.regs[11] = 0;
+        cpu.regs[13] = 0;
+        cpu.medeleg = 0;
+        rv64_run(&cpu, 4);
+        CHECK(cpu.satp == expected_satp && cpu.regs[11] == expected_satp && cpu.regs[13] == expected_satp,
+              "CSR_SATP ignores unsupported Sv48/Sv57 modes (WARL)");
+        cpu.status = RV64_STATUS_OK;
+        cpu.pc = RV64_RAM_BASE;
+    }
+
     uint64_t va_rw = 0xFFFFFFC000000000ull;
     uint64_t va_ro = 0xFFFFFFC000001000ull;
     uint64_t va_u  = 0xFFFFFFC000002000ull;

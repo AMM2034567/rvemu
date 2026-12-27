@@ -419,12 +419,18 @@ static bool csr_write(rv64_state_t *cpu, uint32_t csr, uint64_t val) {
         cpu->mip = (cpu->mip & ~mask) | (val & mask);
         return true;
     }
-    case CSR_SATP:
+    case CSR_SATP: {
+        uint64_t mode = val >> 60;
+        if (mode != 0ull && mode != 8ull) {
+            /* WARL: only Bare (0) and Sv39 (8) are implemented; ignore Sv48/Sv57 probes */
+            return true;
+        }
         if (cpu->satp != val) {
             cpu->satp = val;
             rv64_tlb_flush_all(cpu);
         }
         return true;
+    }
     case CSR_MCYCLE:     cpu->cycle = val; return true;
     case CSR_MINSTRET:   cpu->instret = val; return true;
     default:

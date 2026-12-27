@@ -14,6 +14,7 @@
 - [x] 图形界面 Phase 1：`simple-framebuffer`（800×600 `a8r8g8b8`）+ `Term / FB / Split` 视图
 - [x] 图形界面 Phase 2：双 `virtio-input`（键盘 + 绝对坐标数位板/鼠标），浏览器实测跑通 **Xorg + JWM + `xterm`**
 - [x] `goldfish-rtc` 实时时钟（`0x00101000`，IRQ 11），消除 `clock skew detected!` 并打通 **HTTPS / TLS**（`wget`、`apk update`）
+- [x] **Debian GNU/Linux 13 (trixie) `riscv64`** `mini.iso` 直启至安装器 TUI（修复 `CSR_SATP` WARL 过滤 `Sv57`/`Sv48` 回退 `Sv39`，并适配 `/linux` 与 `/install*` ISO 布局）
 
 ---
 
@@ -47,8 +48,8 @@
 - [ ] 排查 Fastly 单个边缘节点（`151.101.2.132:443`）偶发 TLS 建连后卡住的问题
 
 ### 4. 更多发行版 & 系统特性
-- [ ] 尝试启动 **Debian riscv64**
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**
+- [ ] 终端支持 DEC Special Graphics（`ESC ( 0` / `ESC ( B`），让 Debian 安装器 / `htop` / `menuconfig` 的边框线（`mqqq...j`、`x`）正常显示为 `└───┘` / `│`
 - [ ] 完善独立 **OpenSBI** BIOS 引导链路与回归测试
 
 ### 5. 性能与工程质量

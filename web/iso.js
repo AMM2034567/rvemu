@@ -100,11 +100,13 @@
     for (const e of entries) {
       if (e.isDir) continue;
       const low = e.path.toLowerCase();
-      if (!kernel && (low.includes("/vmlinuz") || low.endsWith("/image"))) {
+      if (low.endsWith(".mod")) continue;
+      if (!kernel && (low.includes("/vmlinuz") || low.endsWith("/image") || low === "/linux" || low.endsWith("/linux"))) {
         kernel = e;
       } else if (!initrd && (low.includes("/initramfs") || low.includes("/initrd"))) {
         initrd = e;
       } else if (!cfg && (low.endsWith("grub.cfg") || low.endsWith("extlinux.conf"))) {
+        // Prefer /boot/grub/grub.cfg over nested /boot/grub/riscv64-efi/grub.cfg
         cfg = e;
       }
     }
@@ -127,7 +129,8 @@
       for (const e of parseDirEntriesFromSlice(slice, size)) {
         const full = `${prefix}/${e.name}`;
         out.push({ ...e, path: full });
-        if (e.isDir && depth < 3 && (prefix === "" || prefix.toLowerCase().startsWith("/boot"))) {
+        const lowPre = prefix.toLowerCase();
+        if (e.isDir && depth < 3 && (prefix === "" || lowPre.startsWith("/boot") || lowPre.startsWith("/install"))) {
           out.push(...listRecursive(e.lba, e.size, full, depth + 1));
         }
       }
@@ -169,7 +172,8 @@
       for (const e of parseDirEntriesFromSlice(new Uint8Array(dirBuf), size)) {
         const full = `${prefix}/${e.name}`;
         out.push({ ...e, path: full });
-        if (e.isDir && depth < 3 && (prefix === "" || prefix.toLowerCase().startsWith("/boot"))) {
+        const lowPre = prefix.toLowerCase();
+        if (e.isDir && depth < 3 && (prefix === "" || lowPre.startsWith("/boot") || lowPre.startsWith("/install"))) {
           out.push(...(await listRecursive(e.lba, e.size, full, depth + 1)));
         }
       }
