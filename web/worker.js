@@ -556,6 +556,21 @@ let fbActive = false;
 let fbReadyNotified = false;
 let fbLastSendMs = 0;
 
+/* --- Virtual input (dual virtio-input: slot 0 = keyboard, slot 1 = tablet) --- */
+const INPUT_QUEUE_MAX = 512;
+let inputQueue = [];
+
+function flushInputEvents() {
+  if (arch !== "rv64" || !wasm64 || !wasm64.emu_input_push || inputQueue.length === 0) return;
+  while (inputQueue.length > 0) {
+    const ev = inputQueue[0];
+    if (!wasm64.emu_input_push(ev[0], ev[1], ev[2], ev[3])) {
+      break; // Guest eventq not ready or full; preserve order and retry later
+    }
+    inputQueue.shift();
+  }
+}
+
 function maybeSendFbFrame(force = false) {
   if (arch !== "rv64" || !wasm64 || !wasm64.emu_fb_ptr) return;
   const now = performance.now();
@@ -587,7 +602,7 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=11");
+      const resp = await fetch("rv64emu.wasm?v=12");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -703,11 +718,15 @@ function loadAndReset() {
 
     initVnet();
     netRxQueue = [];
+    inputQueue = [];
     fbReadyNotified = false;
     fbLastSendMs = 0;
     if (vnet) vnet.reset();
     if (wasm.emu_net_attach) {
       wasm.emu_net_attach(vnet ? 1 : 0);
+    }
+    if (wasm.emu_input_attach) {
+      wasm.emu_input_attach(1);
     }
 
     const startPc = (savedBios && savedBios.byteLength > 0)
@@ -764,9 +783,11 @@ function tick() {
   let status = STATUS_OK;
   for (let i = 0; i < 16; i++) {
     flushNetRx();
+    flushInputEvents();
     status = wasm.emu_run(200000);
     flushTx();
     flushNetRx();
+    flushInputEvents();
     if (status !== STATUS_OK) break;
     if (performance.now() - sliceStart >= 28) break;
   }
@@ -953,6 +974,20 @@ self.onmessage = async (ev) => {
     } else if (msg.type === "fb_active") {
       fbActive = Boolean(msg.active);
       if (fbActive) maybeSendFbFrame(true);
+    } else if (msg.type === "input_events") {
+      if (arch !== "rv64" || !wasm64) return;
+      const list = msg.events;
+      if (!Array.isArray(list) || list.length === 0) return;
+      for (let i = 0; i < list.length; i++) {
+        if (inputQueue.length >= INPUT_QUEUE_MAX) {
+          inputQueue.shift();
+        }
+        inputQueue.push(list[i]);
+      }
+      flushInputEvents();
+      if (running && !loopTimer && !tickScheduled) {
+        scheduleNextTick(false);
+      }
     } else if (msg.type === "rx") {
       if (!wasm) return;
       const bytes = msg.bytes;

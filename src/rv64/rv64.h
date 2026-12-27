@@ -21,19 +21,24 @@ extern "C" {
 #define RV64_VIRTIO_BLK_BASE 0x10001000ull
 #define RV64_VIRTIO_BLK_SIZE 0x00001000ull
 #define RV64_MAX_VIRTIO_BLK  2u
-#define RV64_VIRTIO_NET_BASE 0x10003000ull
-#define RV64_VIRTIO_NET_SIZE 0x00001000ull
-#define RV64_FB_BASE         0x40000000ull
-#define RV64_FB_DEFAULT_W    800u
-#define RV64_FB_DEFAULT_H    600u
-#define RV64_FB_SIZE         0x00200000ull /* 2 MiB (covers 800x600x4 = 1,920,000 B) */
-#define RV64_RAM_BASE        0x80000000ull
+#define RV64_VIRTIO_NET_BASE   0x10003000ull
+#define RV64_VIRTIO_NET_SIZE   0x00001000ull
+#define RV64_VIRTIO_INPUT_BASE 0x10004000ull
+#define RV64_VIRTIO_INPUT_SIZE 0x00001000ull
+#define RV64_MAX_VIRTIO_INPUT  2u
+#define RV64_FB_BASE           0x40000000ull
+#define RV64_FB_DEFAULT_W      800u
+#define RV64_FB_DEFAULT_H      600u
+#define RV64_FB_SIZE           0x00200000ull /* 2 MiB (covers 800x600x4 = 1,920,000 B) */
+#define RV64_RAM_BASE          0x80000000ull
 
 /* PLIC interrupt source IDs */
-#define RV64_IRQ_VIRTIO_BLK  1u
-#define RV64_IRQ_VIRTIO_BLK2 2u
-#define RV64_IRQ_VIRTIO_NET  3u
-#define RV64_IRQ_UART        10u
+#define RV64_IRQ_VIRTIO_BLK    1u
+#define RV64_IRQ_VIRTIO_BLK2   2u
+#define RV64_IRQ_VIRTIO_NET    3u
+#define RV64_IRQ_VIRTIO_INPUT0 4u
+#define RV64_IRQ_VIRTIO_INPUT1 5u
+#define RV64_IRQ_UART          10u
 #define RV64_PLIC_NUM_IRQS   32u
 
 /* Syscon magic values */
@@ -236,6 +241,25 @@ typedef struct {
     rv64_virtio_queue_t queues[2];
 } rv64_virtio_net_t;
 
+/* Virtio-MMIO v2 input device state (slot 0 = keyboard, slot 1 = absolute tablet) */
+#define RV64_INPUT_QUEUE_MAX 64u
+
+typedef struct {
+    bool attached;
+    bool is_tablet;
+
+    uint32_t device_features_sel;
+    uint32_t driver_features[2];
+    uint32_t driver_features_sel;
+    uint32_t queue_sel;
+    uint32_t interrupt_status;
+    uint32_t status;
+    uint32_t config_gen;
+    uint8_t cfg_select;
+    uint8_t cfg_subsel;
+    rv64_virtio_queue_t queues[2]; /* 0 = eventq, 1 = statusq */
+} rv64_virtio_input_t;
+
 /* Virtio-MMIO v2 block device state */
 typedef struct {
     bool attached;
@@ -334,6 +358,7 @@ typedef struct rv64_state {
     rv64_uart_t uart;
     rv64_virtio_blk_t blk[RV64_MAX_VIRTIO_BLK];
     rv64_virtio_net_t net;
+    rv64_virtio_input_t input[RV64_MAX_VIRTIO_INPUT];
 
     /* Optional linear framebuffer (simple-framebuffer, a8r8g8b8) */
     uint8_t *fb;
@@ -406,6 +431,8 @@ void rv64_attach_blk(rv64_state_t *cpu, const rv64_blk_backend_t *backend);
 void rv64_attach_blk_slot(rv64_state_t *cpu, uint32_t slot, const rv64_blk_backend_t *backend);
 void rv64_attach_net(rv64_state_t *cpu, const uint8_t *mac, rv64_net_tx_cb tx_cb, void *userdata);
 bool rv64_net_push_rx(rv64_state_t *cpu, const uint8_t *frame, uint32_t len);
+void rv64_attach_input(rv64_state_t *cpu, uint32_t slot, bool is_tablet);
+bool rv64_input_push_event(rv64_state_t *cpu, uint32_t slot, uint16_t type, uint16_t code, uint32_t value);
 void rv64_attach_fb(rv64_state_t *cpu, uint8_t *fb, uint64_t size, uint32_t width, uint32_t height);
 bool rv64_uart_push_rx(rv64_state_t *cpu, uint8_t ch);
 uint32_t rv64_uart_pop_tx(rv64_state_t *cpu, uint8_t *out, uint32_t max_len);
@@ -450,6 +477,12 @@ void rv64_virtio_blk_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, ui
 void rv64_virtio_net_reset(rv64_state_t *cpu);
 uint32_t rv64_virtio_net_read(rv64_state_t *cpu, uint32_t offset, uint32_t size);
 void rv64_virtio_net_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, uint32_t val);
+
+/* Internal Virtio-MMIO v2 input interface */
+void rv64_virtio_input_reset(rv64_state_t *cpu, uint32_t slot);
+void rv64_virtio_input_reset_all(rv64_state_t *cpu);
+uint32_t rv64_virtio_input_read(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size);
+void rv64_virtio_input_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size, uint32_t val);
 
 /* Internal built-in SBI handler */
 void rv64_sbi_handle_ecall(rv64_state_t *cpu);

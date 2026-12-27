@@ -42,6 +42,7 @@ jobs:
           node --check web/dtb.js
           node --check web/iso.js
           node --check web/net.js
+          node --check web/input.js
           node --check web/worker.js
           node --check web/app.js
           node --check scripts/net_relay.mjs

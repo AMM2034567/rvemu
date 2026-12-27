@@ -602,7 +602,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=11");
+const worker = new Worker("worker.js?v=12");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -657,7 +657,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "45.1 KB C→Wasm · dcache + 2×blk + net + fb"
+    ? "49.0 KB C→Wasm · dcache + blk + net + fb + input"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
@@ -675,7 +675,7 @@ function setArch(nextArch) {
   }
   ramSelect.value = is64 ? "128" : "64";
   mmioFooter.textContent = is64
-    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000"
+    ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000 · input 0x10004000/5000"
     : "MMIO: UART 0x10000000 · CLINT 0x11000000 · Syscon 0x11100000 · RAM 0x80000000";
   refreshCustomStatus();
 }
@@ -922,6 +922,7 @@ async function bootIsoFile(file) {
       enableBlk2: vdbMb > 0,
       enableNet: true,
       enableFb: true,
+      enableInput: true,
       fbWidth: 800,
       fbHeight: 600,
     });
@@ -1034,9 +1035,121 @@ function focusTerminal() {
 
 resetTermInput();
 termWrap.addEventListener("click", focusTerminal);
-if (fbWrap) fbWrap.addEventListener("click", focusTerminal);
+
+/* --- virtio-input (slot 0 = keyboard, slot 1 = absolute tablet) on #fb-canvas --- */
+const heldFbKeys = new Set();
+
+function sendInputEvents(events) {
+  if (selectedArch !== "rv64" || !events || events.length === 0) return;
+  worker.postMessage({ type: "input_events", events });
+}
+
+function pointerAbsEvents(ev) {
+  const rect = fbCanvas.getBoundingClientRect();
+  if (!rect.width || !rect.height) return null;
+  const x = rvemuInput.normalizeAbsCoord(ev.clientX - rect.left, rect.width);
+  const y = rvemuInput.normalizeAbsCoord(ev.clientY - rect.top, rect.height);
+  return [
+    [1, rvemuInput.EV_ABS, rvemuInput.ABS_X, x],
+    [1, rvemuInput.EV_ABS, rvemuInput.ABS_Y, y],
+  ];
+}
+
+function releaseAllFbKeys() {
+  if (heldFbKeys.size === 0) return;
+  const events = [];
+  for (const code of heldFbKeys) {
+    events.push([0, rvemuInput.EV_KEY, code, 0]);
+  }
+  heldFbKeys.clear();
+  events.push([0, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0]);
+  sendInputEvents(events);
+}
+
+if (fbWrap && fbCanvas && typeof rvemuInput !== "undefined") {
+  const focusFb = () => fbCanvas.focus({ preventScroll: true });
+  fbWrap.addEventListener("click", focusFb);
+
+  fbCanvas.addEventListener("keydown", (ev) => {
+    if (selectedArch !== "rv64") return;
+    const code = rvemuInput.mapCodeToLinuxKey(ev.code);
+    if (!code) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    const val = ev.repeat ? 2 : 1;
+    if (!ev.repeat) heldFbKeys.add(code);
+    sendInputEvents([
+      [0, rvemuInput.EV_KEY, code, val],
+      [0, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0],
+    ]);
+  });
+
+  fbCanvas.addEventListener("keyup", (ev) => {
+    if (selectedArch !== "rv64") return;
+    const code = rvemuInput.mapCodeToLinuxKey(ev.code);
+    if (!code) return;
+    ev.preventDefault();
+    ev.stopPropagation();
+    heldFbKeys.delete(code);
+    sendInputEvents([
+      [0, rvemuInput.EV_KEY, code, 0],
+      [0, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0],
+    ]);
+  });
+
+  fbCanvas.addEventListener("blur", releaseAllFbKeys);
+
+  fbCanvas.addEventListener("pointermove", (ev) => {
+    if (selectedArch !== "rv64") return;
+    const abs = pointerAbsEvents(ev);
+    if (!abs) return;
+    abs.push([1, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0]);
+    sendInputEvents(abs);
+  });
+
+  fbCanvas.addEventListener("pointerdown", (ev) => {
+    if (selectedArch !== "rv64") return;
+    focusFb();
+    const events = pointerAbsEvents(ev) || [];
+    const btn = rvemuInput.mapPointerButton(ev.button);
+    if (btn) events.push([1, rvemuInput.EV_KEY, btn, 1]);
+    if (events.length > 0) {
+      events.push([1, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0]);
+      sendInputEvents(events);
+    }
+    try { fbCanvas.setPointerCapture(ev.pointerId); } catch {}
+  });
+
+  fbCanvas.addEventListener("pointerup", (ev) => {
+    if (selectedArch !== "rv64") return;
+    const events = pointerAbsEvents(ev) || [];
+    const btn = rvemuInput.mapPointerButton(ev.button);
+    if (btn) events.push([1, rvemuInput.EV_KEY, btn, 0]);
+    if (events.length > 0) {
+      events.push([1, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0]);
+      sendInputEvents(events);
+    }
+    try { fbCanvas.releasePointerCapture(ev.pointerId); } catch {}
+  });
+
+  fbCanvas.addEventListener("wheel", (ev) => {
+    if (selectedArch !== "rv64") return;
+    ev.preventDefault();
+    const dir = ev.deltaY < 0 ? 1 : ev.deltaY > 0 ? -1 : 0;
+    if (!dir) return;
+    sendInputEvents([
+      [1, rvemuInput.EV_REL, rvemuInput.REL_WHEEL, dir >>> 0],
+      [1, rvemuInput.EV_SYN, rvemuInput.SYN_REPORT, 0],
+    ]);
+  }, { passive: false });
+
+  fbCanvas.addEventListener("contextmenu", (ev) => {
+    ev.preventDefault();
+  });
+}
 
 document.addEventListener("keydown", (ev) => {
+  if (fbCanvas && ev.target === fbCanvas) return;
   const tag = ev.target && ev.target.tagName;
   if (tag === "SELECT" || tag === "BUTTON" || tag === "INPUT") return;
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rvemu — RISC-V (RV32IMA / RV64GC) in the Browser</title>
-  <link rel="stylesheet" href="style.css?v=12" />
+  <link rel="stylesheet" href="style.css?v=13" />
 </head>
 <body>
   <div class="app">
@@ -92,7 +92,7 @@
         <textarea id="term-input" class="term-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal keyboard input"></textarea>
       </main>
       <section id="fb-wrap" class="fb-wrap" aria-label="RISC-V framebuffer display">
-        <canvas id="fb-canvas" class="fb-canvas" width="800" height="600"></canvas>
+        <canvas id="fb-canvas" class="fb-canvas" width="800" height="600" tabindex="0"></canvas>
       </section>
     </div>
 
@@ -102,8 +102,9 @@
     </footer>
   </div>
 
-  <script src="dtb.js?v=11"></script>
+  <script src="dtb.js?v=12"></script>
   <script src="iso.js?v=4"></script>
-  <script src="app.js?v=11"></script>
+  <script src="input.js?v=12"></script>
+  <script src="app.js?v=12"></script>
 </body>
 </html>

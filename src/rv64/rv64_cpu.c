@@ -557,6 +557,12 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     rv64_memcpy(net_mac, cpu->net.mac, 6);
     rv64_net_tx_cb net_cb = cpu->net.tx_cb;
     void *net_ud = cpu->net.tx_userdata;
+    bool input_attached[RV64_MAX_VIRTIO_INPUT];
+    bool input_tablet[RV64_MAX_VIRTIO_INPUT];
+    for (uint32_t i = 0; i < RV64_MAX_VIRTIO_INPUT; ++i) {
+        input_attached[i] = cpu->input[i].attached;
+        input_tablet[i] = cpu->input[i].is_tablet;
+    }
     uint8_t *fb = cpu->fb;
     uint64_t fb_size = cpu->fb_size;
     uint32_t fb_w = cpu->fb_width;
@@ -582,6 +588,10 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     rv64_memcpy(cpu->net.mac, net_mac, 6);
     cpu->net.tx_cb = net_cb;
     cpu->net.tx_userdata = net_ud;
+    for (uint32_t i = 0; i < RV64_MAX_VIRTIO_INPUT; ++i) {
+        cpu->input[i].attached = input_attached[i];
+        cpu->input[i].is_tablet = input_tablet[i];
+    }
     cpu->fb = fb;
     cpu->fb_size = fb_size;
     cpu->fb_width = fb_w;
@@ -595,6 +605,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     rv64_uart_reset(cpu);
     rv64_virtio_blk_reset_all(cpu);
     rv64_virtio_net_reset(cpu);
+    rv64_virtio_input_reset_all(cpu);
     rv64_tlb_flush_all(cpu);
 
     cpu->pc = start_pc;

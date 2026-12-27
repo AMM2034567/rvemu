@@ -116,6 +116,7 @@
     enableBlk2 = false,
     enableNet = false,
     enableFb = false,
+    enableInput = false,
     fbWidth = 800,
     fbHeight = 600,
   } = {}) {
@@ -251,6 +252,22 @@
       f.propU32("reg", 0, 0x10003000, 0, 0x1000);
       f.propU32("interrupt-parent", 2);
       f.propU32("interrupts", 3);
+      f.endNode();
+    }
+
+    if (enableInput) {
+      f.beginNode("virtio_mmio@10004000");
+      f.propStr("compatible", "virtio,mmio");
+      f.propU32("reg", 0, 0x10004000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 4);
+      f.endNode();
+
+      f.beginNode("virtio_mmio@10005000");
+      f.propStr("compatible", "virtio,mmio");
+      f.propU32("reg", 0, 0x10005000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 5);
       f.endNode();
     }
 

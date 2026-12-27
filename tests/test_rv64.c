@@ -654,6 +654,166 @@ static void test_simple_framebuffer(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_simple_framebuffer\n");
 }
 
+static void read_input_cfg_str(rv64_state_t *cpu, uint64_t base, uint8_t sel, uint8_t subsel,
+                               char *out, size_t cap, uint8_t *out_len) {
+    rv64_phys_write(cpu, base + 0x100, 1, sel);
+    rv64_phys_write(cpu, base + 0x101, 1, subsel);
+    uint64_t sz = 0;
+    rv64_phys_read(cpu, base + 0x102, 1, &sz);
+    if (out_len) *out_len = (uint8_t)sz;
+    size_t n = (size_t)sz < (cap - 1) ? (size_t)sz : (cap - 1);
+    for (size_t i = 0; i < n; ++i) {
+        uint64_t b = 0;
+        rv64_phys_read(cpu, base + 0x108 + i, 1, &b);
+        out[i] = (char)b;
+    }
+    out[n] = '\0';
+}
+
+static void test_virtio_input_and_plic(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_attach_input(&cpu, 0u, false); /* keyboard */
+    rv64_attach_input(&cpu, 1u, true);  /* absolute tablet */
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    const uint64_t kbd = RV64_VIRTIO_INPUT_BASE;
+    const uint64_t tab = RV64_VIRTIO_INPUT_BASE + RV64_VIRTIO_INPUT_SIZE;
+    uint64_t v = 0;
+
+    /* Probe MMIO v2 identity for both slots */
+    CHECK(rv64_phys_read(&cpu, kbd + 0x000, 4, &v) && v == 0x74726976u, "kbd magic");
+    CHECK(rv64_phys_read(&cpu, kbd + 0x004, 4, &v) && v == 2u, "kbd version=2");
+    CHECK(rv64_phys_read(&cpu, kbd + 0x008, 4, &v) && v == 18u, "kbd device_id=18");
+    CHECK(rv64_phys_read(&cpu, tab + 0x000, 4, &v) && v == 0x74726976u, "tab magic");
+    CHECK(rv64_phys_read(&cpu, tab + 0x008, 4, &v) && v == 18u, "tab device_id=18");
+
+    /* Check VIRTIO_F_VERSION_1 */
+    rv64_phys_write(&cpu, kbd + 0x014, 4, 1);
+    CHECK(rv64_phys_read(&cpu, kbd + 0x010, 4, &v) && v == 1u, "kbd F_VERSION_1");
+
+    /* Check config strings, devids, prop_bits, ev_bits, abs_info */
+    char buf[64];
+    uint8_t sz = 0;
+    read_input_cfg_str(&cpu, kbd, 0x01, 0, buf, sizeof(buf), &sz);
+    CHECK(strcmp(buf, "rv64emu Keyboard") == 0, "kbd ID_NAME");
+    read_input_cfg_str(&cpu, kbd, 0x02, 0, buf, sizeof(buf), &sz);
+    CHECK(strcmp(buf, "rv64emu-kbd") == 0, "kbd ID_SERIAL");
+    read_input_cfg_str(&cpu, tab, 0x01, 0, buf, sizeof(buf), &sz);
+    CHECK(strcmp(buf, "rv64emu Tablet") == 0, "tab ID_NAME");
+    read_input_cfg_str(&cpu, tab, 0x02, 0, buf, sizeof(buf), &sz);
+    CHECK(strcmp(buf, "rv64emu-tablet") == 0, "tab ID_SERIAL");
+
+    rv64_phys_write(&cpu, kbd + 0x100, 1, 0x03); /* ID_DEVIDS */
+    rv64_phys_write(&cpu, kbd + 0x101, 1, 0);
+    CHECK(rv64_phys_read(&cpu, kbd + 0x102, 1, &v) && v == 8u, "kbd devids len=8");
+    CHECK(rv64_phys_read(&cpu, kbd + 0x108, 2, &v) && v == 0x0006u, "kbd BUS_VIRTUAL");
+
+    rv64_phys_write(&cpu, tab + 0x100, 1, 0x10); /* PROP_BITS */
+    rv64_phys_write(&cpu, tab + 0x101, 1, 0);
+    CHECK(rv64_phys_read(&cpu, tab + 0x102, 1, &v) && v == 1u, "tab prop len=1");
+    CHECK(rv64_phys_read(&cpu, tab + 0x108, 1, &v) && v == 0x02u, "tab INPUT_PROP_DIRECT");
+
+    rv64_phys_write(&cpu, kbd + 0x100, 1, 0x11); /* EV_BITS */
+    rv64_phys_write(&cpu, kbd + 0x101, 1, 0x01); /* EV_KEY */
+    CHECK(rv64_phys_read(&cpu, kbd + 0x102, 1, &v) && v == 16u, "kbd EV_KEY len=16");
+    CHECK(rv64_phys_read(&cpu, kbd + 0x108 + (30 >> 3), 1, &v) && (v & (1u << (30 & 7))), "kbd KEY_A set");
+
+    rv64_phys_write(&cpu, tab + 0x100, 1, 0x11); /* EV_BITS */
+    rv64_phys_write(&cpu, tab + 0x101, 1, 0x01); /* EV_KEY */
+    CHECK(rv64_phys_read(&cpu, tab + 0x102, 1, &v) && v == 35u, "tab EV_KEY len=35");
+    CHECK(rv64_phys_read(&cpu, tab + 0x108 + (0x110 >> 3), 1, &v) && (v & 0x07u) == 0x07u, "tab BTN_LEFT/RIGHT/MIDDLE");
+
+    rv64_phys_write(&cpu, tab + 0x100, 1, 0x12); /* ABS_INFO */
+    rv64_phys_write(&cpu, tab + 0x101, 1, 0x00); /* ABS_X */
+    CHECK(rv64_phys_read(&cpu, tab + 0x102, 1, &v) && v == 20u, "tab ABS_INFO len=20");
+    CHECK(rv64_phys_read(&cpu, tab + 0x108 + 4, 4, &v) && v == 32767u, "tab ABS_X max=32767");
+
+    /* Enable PLIC IRQs 4 and 5 for S-mode context 1 */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 4u * 4u, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 5u * 4u, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x2080, 4, (1u << 4) | (1u << 5));
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201000, 4, 0);
+
+    /* Configure keyboard eventq (queue 0) */
+    const uint64_t k_desc = 0x80080000ull, k_avail = 0x80081000ull, k_used = 0x80082000ull, k_buf = 0x80083000ull;
+    rv64_phys_write(&cpu, kbd + 0x030, 4, 0);
+    rv64_phys_write(&cpu, kbd + 0x038, 4, 16);
+    rv64_phys_write(&cpu, kbd + 0x080, 4, (uint32_t)k_desc);
+    rv64_phys_write(&cpu, kbd + 0x090, 4, (uint32_t)k_avail);
+    rv64_phys_write(&cpu, kbd + 0x0A0, 4, (uint32_t)k_used);
+    rv64_phys_write(&cpu, kbd + 0x044, 4, 1);
+
+    /* Two writable 8B eventq descriptors */
+    for (uint32_t i = 0; i < 2; ++i) {
+        rv64_phys_write(&cpu, k_desc + i * 16 + 0, 8, k_buf + i * 8);
+        rv64_phys_write(&cpu, k_desc + i * 16 + 8, 4, 8);
+        rv64_phys_write(&cpu, k_desc + i * 16 + 12, 2, 2); /* VIRTQ_DESC_F_WRITE */
+        rv64_phys_write(&cpu, k_avail + 4 + i * 2, 2, (uint16_t)i);
+    }
+    rv64_phys_write(&cpu, k_avail + 2, 2, 2);
+
+    /* Push KEY_A press + SYN_REPORT */
+    CHECK(rv64_input_push_event(&cpu, 0u, 1u, 30u, 1u), "kbd push KEY_A");
+    CHECK(rv64_input_push_event(&cpu, 0u, 0u, 0u, 0u), "kbd push SYN");
+    CHECK(!rv64_input_push_event(&cpu, 0u, 1u, 30u, 0u), "kbd queue full returns false");
+    CHECK(rv64_phys_read(&cpu, k_used + 2, 2, &v) && v == 2u, "kbd used idx=2");
+    CHECK(rv64_phys_read(&cpu, k_buf + 0, 2, &v) && v == 1u, "kbd ev0 type=EV_KEY");
+    CHECK(rv64_phys_read(&cpu, k_buf + 2, 2, &v) && v == 30u, "kbd ev0 code=KEY_A");
+    CHECK(rv64_phys_read(&cpu, k_buf + 4, 4, &v) && v == 1u, "kbd ev0 value=1");
+    CHECK(rv64_phys_read(&cpu, k_buf + 8, 2, &v) && v == 0u, "kbd ev1 type=EV_SYN");
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == 4u, "kbd raised IRQ 4");
+    rv64_phys_write(&cpu, kbd + 0x064, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 4);
+
+    /* Test keyboard statusq (queue 1, LED feedback) */
+    const uint64_t ks_desc = 0x80084000ull, ks_avail = 0x80085000ull, ks_used = 0x80086000ull;
+    rv64_phys_write(&cpu, kbd + 0x030, 4, 1);
+    rv64_phys_write(&cpu, kbd + 0x038, 4, 8);
+    rv64_phys_write(&cpu, kbd + 0x080, 4, (uint32_t)ks_desc);
+    rv64_phys_write(&cpu, kbd + 0x090, 4, (uint32_t)ks_avail);
+    rv64_phys_write(&cpu, kbd + 0x0A0, 4, (uint32_t)ks_used);
+    rv64_phys_write(&cpu, kbd + 0x044, 4, 1);
+    rv64_phys_write(&cpu, ks_avail + 4, 2, 0);
+    rv64_phys_write(&cpu, ks_avail + 2, 2, 1);
+    rv64_phys_write(&cpu, kbd + 0x050, 4, 1); /* notify statusq */
+    CHECK(rv64_phys_read(&cpu, ks_used + 2, 2, &v) && v == 1u, "kbd statusq used idx=1");
+    rv64_phys_write(&cpu, kbd + 0x064, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 4);
+
+    /* Configure tablet eventq (queue 0) */
+    const uint64_t t_desc = 0x80090000ull, t_avail = 0x80091000ull, t_used = 0x80092000ull, t_buf = 0x80093000ull;
+    rv64_phys_write(&cpu, tab + 0x030, 4, 0);
+    rv64_phys_write(&cpu, tab + 0x038, 4, 16);
+    rv64_phys_write(&cpu, tab + 0x080, 4, (uint32_t)t_desc);
+    rv64_phys_write(&cpu, tab + 0x090, 4, (uint32_t)t_avail);
+    rv64_phys_write(&cpu, tab + 0x0A0, 4, (uint32_t)t_used);
+    rv64_phys_write(&cpu, tab + 0x044, 4, 1);
+    for (uint32_t i = 0; i < 3; ++i) {
+        rv64_phys_write(&cpu, t_desc + i * 16 + 0, 8, t_buf + i * 8);
+        rv64_phys_write(&cpu, t_desc + i * 16 + 8, 4, 8);
+        rv64_phys_write(&cpu, t_desc + i * 16 + 12, 2, 2);
+        rv64_phys_write(&cpu, t_avail + 4 + i * 2, 2, (uint16_t)i);
+    }
+    rv64_phys_write(&cpu, t_avail + 2, 2, 3);
+
+    CHECK(rv64_input_push_event(&cpu, 1u, 3u, 0u, 16384u), "tab push ABS_X");
+    CHECK(rv64_input_push_event(&cpu, 1u, 3u, 1u, 8192u), "tab push ABS_Y");
+    CHECK(rv64_input_push_event(&cpu, 1u, 1u, 0x110u, 1u), "tab push BTN_LEFT");
+    CHECK(rv64_phys_read(&cpu, t_used + 2, 2, &v) && v == 3u, "tab used idx=3");
+    CHECK(rv64_phys_read(&cpu, t_buf + 4, 4, &v) && v == 16384u, "tab ABS_X payload");
+    CHECK(rv64_phys_read(&cpu, t_buf + 12, 4, &v) && v == 8192u, "tab ABS_Y payload");
+    CHECK(rv64_phys_read(&cpu, t_buf + 18, 2, &v) && v == 0x110u, "tab BTN_LEFT code");
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == 5u, "tab raised IRQ 5");
+
+    /* Verify rv64_reset preserves attached/is_tablet */
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+    CHECK(cpu.input[0].attached && !cpu.input[0].is_tablet, "kbd preserved across reset");
+    CHECK(cpu.input[1].attached && cpu.input[1].is_tablet, "tab preserved across reset");
+
+    printf("PASS: test_virtio_input_and_plic\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -667,6 +827,7 @@ int main(void) {
     test_dual_virtio_blk_and_plic(ram, ram_size);
     test_virtio_net_and_plic(ram, ram_size);
     test_simple_framebuffer(ram, ram_size);
+    test_virtio_input_and_plic(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
     test_dcache_fencei_and_tlb_gen(ram, ram_size);
 

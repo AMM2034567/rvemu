@@ -136,6 +136,22 @@ int emu_fb_take_dirty(void) {
     return 1;
 }
 
+WASM_EXPORT("emu_input_attach")
+void emu_input_attach(int enabled) {
+    if (enabled) {
+        rv64_attach_input(&g_cpu, 0u, false); /* slot 0: keyboard */
+        rv64_attach_input(&g_cpu, 1u, true);  /* slot 1: absolute tablet/mouse */
+    } else {
+        g_cpu.input[0].attached = false;
+        g_cpu.input[1].attached = false;
+    }
+}
+
+WASM_EXPORT("emu_input_push")
+int emu_input_push(uint32_t slot, uint32_t type, uint32_t code, uint32_t value) {
+    return rv64_input_push_event(&g_cpu, slot, (uint16_t)type, (uint16_t)code, value) ? 1 : 0;
+}
+
 WASM_EXPORT("emu_ram_ptr")
 uint32_t emu_ram_ptr(void) { return (uint32_t)(uintptr_t)g_ram; }
 
