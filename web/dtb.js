@@ -115,6 +115,9 @@
     initrdEnd = 0,
     enableBlk2 = false,
     enableNet = false,
+    enableFb = false,
+    fbWidth = 800,
+    fbHeight = 600,
   } = {}) {
     const ramSize = ramMb * 1024 * 1024;
     // Leave 64 KiB at the top of RAM for DTB
@@ -133,6 +136,19 @@
     if (initrdEnd > initrdStart) {
       f.propU32("linux,initrd-start", Math.floor(initrdStart / 4294967296), initrdStart >>> 0);
       f.propU32("linux,initrd-end", Math.floor(initrdEnd / 4294967296), initrdEnd >>> 0);
+    }
+    if (enableFb) {
+      f.propU32("#address-cells", 2);
+      f.propU32("#size-cells", 2);
+      f.propEmpty("ranges");
+      f.beginNode("framebuffer@40000000");
+      f.propStr("compatible", "simple-framebuffer");
+      f.propU32("reg", 0, 0x40000000, 0, 0x00200000);
+      f.propU32("width", fbWidth);
+      f.propU32("height", fbHeight);
+      f.propU32("stride", fbWidth * 4);
+      f.propStr("format", "a8r8g8b8");
+      f.endNode();
     }
     f.endNode();
 

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rvemu — RISC-V (RV32IMA / RV64GC) in the Browser</title>
-  <link rel="stylesheet" href="style.css?v=10" />
+  <link rel="stylesheet" href="style.css?v=11" />
 </head>
 <body>
   <div class="app">
@@ -69,8 +69,13 @@
       <div class="toolbar-group">
         <button id="btn-clear-cow" class="btn hidden" type="button" title="Clear persisted IndexedDB CoW sectors">Clear CoW</button>
         <div id="net-group" class="net-group hidden">
-          <input id="net-relay-url" class="net-input" type="text" value="ws://127.0.0.1:8787" spellcheck="false" aria-label="WebSocket network relay URL" title="Run: node scripts/net_relay.mjs" />
+          <input id="net-relay-url" class="net-input" type="text" value="ws://127.0.0.1:8787" spellcheck="false" aria-label="WebSocket network relay URL" title="Run: rvemu-net-relay.exe or node scripts/net_relay.mjs" />
           <button id="btn-net-toggle" class="btn" type="button">Net</button>
+        </div>
+        <div id="view-group" class="seg hidden" role="group" aria-label="Display view">
+          <button id="view-term" class="seg-btn active" type="button">Term</button>
+          <button id="view-fb" class="seg-btn" type="button">FB<span id="fb-dot" class="fb-dot hidden"></span></button>
+          <button id="view-split" class="seg-btn" type="button">Split</button>
         </div>
         <button id="btn-reset" class="btn" type="button">Reset</button>
         <button id="btn-clear" class="btn" type="button">Clear</button>
@@ -81,10 +86,15 @@
       Loaded: <strong>demo.bin</strong> (built-in bare-metal RV32IMA shell) — drag &amp; drop a kernel <code>Image</code>, <code>.dtb</code>, or <code>.img</code> disk anywhere here.
     </div>
 
-    <main id="terminal-wrap" class="terminal-wrap" tabindex="0" aria-label="RISC-V serial terminal">
-      <pre id="terminal" class="terminal"></pre>
-      <textarea id="term-input" class="term-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal keyboard input"></textarea>
-    </main>
+    <div id="workspace" class="workspace view-term">
+      <main id="terminal-wrap" class="terminal-wrap" tabindex="0" aria-label="RISC-V serial terminal">
+        <pre id="terminal" class="terminal"></pre>
+        <textarea id="term-input" class="term-input" autocapitalize="off" autocomplete="off" autocorrect="off" spellcheck="false" aria-label="Terminal keyboard input"></textarea>
+      </main>
+      <section id="fb-wrap" class="fb-wrap" aria-label="RISC-V framebuffer display">
+        <canvas id="fb-canvas" class="fb-canvas" width="800" height="600"></canvas>
+      </section>
+    </div>
 
     <footer class="footer">
       <span id="mmio-footer">MMIO: UART <code>0x10000000</code> · CLINT <code>0x11000000</code> · Syscon <code>0x11100000</code> · RAM <code>0x80000000</code></span>
@@ -92,8 +102,8 @@
     </footer>
   </div>
 
-  <script src="dtb.js?v=10"></script>
+  <script src="dtb.js?v=11"></script>
   <script src="iso.js?v=4"></script>
-  <script src="app.js?v=10"></script>
+  <script src="app.js?v=11"></script>
 </body>
 </html>

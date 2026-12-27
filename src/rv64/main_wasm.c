@@ -20,6 +20,7 @@ static rv64_state_t g_cpu;
 static rv64_dcache_entry_t g_dcache[RV64_DCACHE_SIZE];
 static uint8_t *g_ram = 0;
 static uint64_t g_ram_size = 0;
+static uint8_t *g_fb = 0;
 static uint8_t g_tx_scratch[RV64_UART_TX_CAP];
 static uint8_t g_net_rx_scratch[RV64_NET_MAX_FRAME];
 
@@ -49,7 +50,8 @@ int emu_init(uint32_t ram_size_bytes) {
     if (ram_size_bytes < 1024u * 1024u) return 0;
 
     uint32_t ram_offset = align_up((uint32_t)(uintptr_t)&__heap_base, 16u);
-    uint64_t needed_bytes = (uint64_t)ram_offset + (uint64_t)ram_size_bytes;
+    uint32_t fb_offset = align_up(ram_offset + ram_size_bytes, 16u);
+    uint64_t needed_bytes = (uint64_t)fb_offset + RV64_FB_SIZE;
     uint64_t needed_pages = (needed_bytes + WASM_PAGE_SIZE - 1u) / WASM_PAGE_SIZE;
 
     size_t cur_pages = __builtin_wasm_memory_size(0);
@@ -60,9 +62,12 @@ int emu_init(uint32_t ram_size_bytes) {
 
     g_ram = (uint8_t *)(uintptr_t)ram_offset;
     g_ram_size = (uint64_t)ram_size_bytes;
+    g_fb = (uint8_t *)(uintptr_t)fb_offset;
     rv64_memzero(g_ram, (size_t)g_ram_size);
+    rv64_memzero(g_fb, (size_t)RV64_FB_SIZE);
     rv64_init(&g_cpu, g_ram, g_ram_size, RV64_RAM_BASE);
     rv64_attach_dcache(&g_cpu, g_dcache);
+    rv64_attach_fb(&g_cpu, g_fb, RV64_FB_SIZE, RV64_FB_DEFAULT_W, RV64_FB_DEFAULT_H);
     return 1;
 }
 
@@ -110,6 +115,25 @@ uint32_t emu_net_rx_ptr(void) { return (uint32_t)(uintptr_t)g_net_rx_scratch; }
 WASM_EXPORT("emu_net_push_rx")
 int emu_net_push_rx(uint32_t len) {
     return rv64_net_push_rx(&g_cpu, g_net_rx_scratch, len) ? 1 : 0;
+}
+
+WASM_EXPORT("emu_fb_ptr")
+uint32_t emu_fb_ptr(void) { return (uint32_t)(uintptr_t)g_fb; }
+
+WASM_EXPORT("emu_fb_width")
+uint32_t emu_fb_width(void) { return g_cpu.fb_width; }
+
+WASM_EXPORT("emu_fb_height")
+uint32_t emu_fb_height(void) { return g_cpu.fb_height; }
+
+WASM_EXPORT("emu_fb_stride")
+uint32_t emu_fb_stride(void) { return g_cpu.fb_width * 4u; }
+
+WASM_EXPORT("emu_fb_take_dirty")
+int emu_fb_take_dirty(void) {
+    if (!g_cpu.fb_dirty) return 0;
+    g_cpu.fb_dirty = false;
+    return 1;
 }
 
 WASM_EXPORT("emu_ram_ptr")

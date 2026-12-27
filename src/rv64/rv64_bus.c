@@ -85,6 +85,14 @@ bool rv64_phys_read(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t *
         return true;
     }
 
+    if (cpu->fb && paddr >= RV64_FB_BASE && paddr < RV64_FB_BASE + cpu->fb_size) {
+        uint64_t off = paddr - RV64_FB_BASE;
+        if (size <= cpu->fb_size - off) {
+            *out = rv64_ld_le(cpu->fb + off, size);
+            return true;
+        }
+    }
+
     return false;
 }
 
@@ -172,6 +180,15 @@ bool rv64_phys_write(rv64_state_t *cpu, uint64_t paddr, uint32_t size, uint64_t 
             cpu->status = RV64_STATUS_REBOOT;
         }
         return true;
+    }
+
+    if (cpu->fb && paddr >= RV64_FB_BASE && paddr < RV64_FB_BASE + cpu->fb_size) {
+        uint64_t off = paddr - RV64_FB_BASE;
+        if (size <= cpu->fb_size - off) {
+            rv64_st_le(cpu->fb + off, size, val);
+            cpu->fb_dirty = true;
+            return true;
+        }
     }
 
     return false;

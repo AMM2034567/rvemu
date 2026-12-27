@@ -557,6 +557,10 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     rv64_memcpy(net_mac, cpu->net.mac, 6);
     rv64_net_tx_cb net_cb = cpu->net.tx_cb;
     void *net_ud = cpu->net.tx_userdata;
+    uint8_t *fb = cpu->fb;
+    uint64_t fb_size = cpu->fb_size;
+    uint32_t fb_w = cpu->fb_width;
+    uint32_t fb_h = cpu->fb_height;
 
     rv64_memzero(cpu, sizeof(*cpu));
     cpu->ram = ram;
@@ -578,6 +582,14 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     rv64_memcpy(cpu->net.mac, net_mac, 6);
     cpu->net.tx_cb = net_cb;
     cpu->net.tx_userdata = net_ud;
+    cpu->fb = fb;
+    cpu->fb_size = fb_size;
+    cpu->fb_width = fb_w;
+    cpu->fb_height = fb_h;
+    if (fb && fb_size > 0) {
+        rv64_memzero(fb, (size_t)fb_size);
+        cpu->fb_dirty = true;
+    }
 
     rv64_plic_reset(cpu);
     rv64_uart_reset(cpu);
@@ -613,6 +625,17 @@ void rv64_attach_dcache(rv64_state_t *cpu, rv64_dcache_entry_t *buf) {
     cpu->last_ipage_gen = 0;
     if (buf) {
         for (uint32_t i = 0; i < RV64_DCACHE_SIZE; ++i) buf[i].gen = 0;
+    }
+}
+
+void rv64_attach_fb(rv64_state_t *cpu, uint8_t *fb, uint64_t size, uint32_t width, uint32_t height) {
+    cpu->fb = fb;
+    cpu->fb_size = fb ? size : 0;
+    cpu->fb_width = fb ? width : 0;
+    cpu->fb_height = fb ? height : 0;
+    cpu->fb_dirty = false;
+    if (fb && size > 0) {
+        rv64_memzero(fb, (size_t)size);
     }
 }
 

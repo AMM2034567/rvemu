@@ -1,5 +1,14 @@
 /* Minimal self-contained ANSI terminal + Web Worker UI controller. */
 
+const workspaceEl = document.getElementById("workspace");
+const fbWrap = document.getElementById("fb-wrap");
+const fbCanvas = document.getElementById("fb-canvas");
+const fbCtx = fbCanvas ? fbCanvas.getContext("2d") : null;
+const viewGroup = document.getElementById("view-group");
+const viewTermBtn = document.getElementById("view-term");
+const viewFbBtn = document.getElementById("view-fb");
+const viewSplitBtn = document.getElementById("view-split");
+const fbDot = document.getElementById("fb-dot");
 const termWrap = document.getElementById("terminal-wrap");
 const termEl = document.getElementById("terminal");
 const termInput = document.getElementById("term-input");
@@ -593,10 +602,45 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=10");
+const worker = new Worker("worker.js?v=11");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
+let viewMode = "term"; // "term" | "fb" | "split"
+let fbImageData = null;
+
+function setViewMode(mode) {
+  viewMode = mode;
+  workspaceEl.className = `workspace view-${mode}`;
+  viewTermBtn.classList.toggle("active", mode === "term");
+  viewFbBtn.classList.toggle("active", mode === "fb");
+  viewSplitBtn.classList.toggle("active", mode === "split");
+  const active = selectedArch === "rv64" && (mode === "fb" || mode === "split");
+  worker.postMessage({ type: "fb_active", active });
+  if (mode === "fb" || mode === "split") {
+    fbDot.classList.add("hidden");
+  }
+}
+
+function renderFbFrame(width, height, buf) {
+  if (!fbCtx || !fbCanvas) return;
+  if (fbCanvas.width !== width || fbCanvas.height !== height || !fbImageData) {
+    fbCanvas.width = width;
+    fbCanvas.height = height;
+    fbImageData = fbCtx.createImageData(width, height);
+  }
+  const src = new Uint8Array(buf);
+  const dst = fbImageData.data;
+  const n = width * height * 4;
+  // Convert little-endian a8r8g8b8 ([B, G, R, A]) -> Canvas RGBA ([R, G, B, 255])
+  for (let i = 0; i < n; i += 4) {
+    dst[i] = src[i + 2];
+    dst[i + 1] = src[i + 1];
+    dst[i + 2] = src[i];
+    dst[i + 3] = 255;
+  }
+  fbCtx.putImageData(fbImageData, 0, 0);
+}
 let customImage = null;
 let customImageName = "";
 let customDtb = null;
@@ -613,15 +657,22 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "44.0 KB C→Wasm · dcache + 2×blk + virtio-net"
+    ? "45.1 KB C→Wasm · dcache + 2×blk + net + fb"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
   btnClearCow.classList.toggle("hidden", !is64);
   netGroup.classList.toggle("hidden", !is64);
+  viewGroup.classList.toggle("hidden", !is64);
   vdiskSelect.classList.toggle("hidden", !is64);
   metricCowWrap.classList.toggle("hidden", !is64);
   btnDemo.classList.toggle("hidden", is64);
+  if (!is64) {
+    setViewMode("term");
+    fbDot.classList.add("hidden");
+  } else {
+    worker.postMessage({ type: "fb_active", active: viewMode === "fb" || viewMode === "split" });
+  }
   ramSelect.value = is64 ? "128" : "64";
   mmioFooter.textContent = is64
     ? "MMIO: Syscon 0x100000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000"
@@ -703,6 +754,12 @@ worker.onmessage = (ev) => {
       btnNetToggle.textContent = "Net";
       btnNetToggle.title = "Connect to WebSocket net relay (run: node scripts/net_relay.mjs)";
     }
+  } else if (msg.type === "fb_ready") {
+    if (viewMode === "term") {
+      fbDot.classList.remove("hidden");
+    }
+  } else if (msg.type === "fb_frame") {
+    renderFbFrame(msg.width, msg.height, msg.buf);
   } else if (msg.type === "reboot_iso") {
     if (currentIsoFile) {
       bootIsoFile(currentIsoFile);
@@ -864,6 +921,9 @@ async function bootIsoFile(file) {
       initrdEnd,
       enableBlk2: vdbMb > 0,
       enableNet: true,
+      enableFb: true,
+      fbWidth: 800,
+      fbHeight: 600,
     });
 
     setFileBannerParts(
@@ -974,6 +1034,7 @@ function focusTerminal() {
 
 resetTermInput();
 termWrap.addEventListener("click", focusTerminal);
+if (fbWrap) fbWrap.addEventListener("click", focusTerminal);
 
 document.addEventListener("keydown", (ev) => {
   const tag = ev.target && ev.target.tagName;
@@ -1118,6 +1179,9 @@ fileIsoInput.addEventListener("change", async () => {
 
 archRv32Btn.addEventListener("click", () => setArch("rv32"));
 archRv64Btn.addEventListener("click", () => setArch("rv64"));
+viewTermBtn.addEventListener("click", () => setViewMode("term"));
+viewFbBtn.addEventListener("click", () => setViewMode("fb"));
+viewSplitBtn.addEventListener("click", () => setViewMode("split"));
 vdiskSelect.addEventListener("change", () => {
   try { localStorage.setItem("rvemu-vdb-mb", vdiskSelect.value); } catch {}
 });

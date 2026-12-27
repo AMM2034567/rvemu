@@ -630,6 +630,30 @@ static void test_virtio_net_and_plic(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_virtio_net_and_plic\n");
 }
 
+static void test_simple_framebuffer(uint8_t *ram, uint64_t ram_size) {
+    rv64_state_t cpu;
+    uint8_t *fb = (uint8_t *)calloc(1, (size_t)RV64_FB_SIZE);
+    CHECK(fb != NULL, "alloc fb");
+
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_attach_fb(&cpu, fb, RV64_FB_SIZE, RV64_FB_DEFAULT_W, RV64_FB_DEFAULT_H);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+    cpu.fb_dirty = false;
+
+    uint64_t v = 0;
+    CHECK(rv64_phys_write(&cpu, RV64_FB_BASE + 4, 4, 0x0038BDF8u), "fb write pixel");
+    CHECK(cpu.fb_dirty == true, "fb_dirty set on write");
+    CHECK(rv64_phys_read(&cpu, RV64_FB_BASE + 4, 4, &v) && v == 0x0038BDF8u, "fb readback pixel");
+    CHECK(!rv64_phys_write(&cpu, RV64_FB_BASE + RV64_FB_SIZE, 4, 1), "fb OOB write rejected");
+
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+    CHECK(rv64_phys_read(&cpu, RV64_FB_BASE + 4, 4, &v) && v == 0u, "fb cleared on reset");
+    CHECK(cpu.fb_dirty == true, "fb_dirty set on reset");
+
+    free(fb);
+    printf("PASS: test_simple_framebuffer\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -642,6 +666,7 @@ int main(void) {
     test_virtio_blk_and_plic(ram, ram_size);
     test_dual_virtio_blk_and_plic(ram, ram_size);
     test_virtio_net_and_plic(ram, ram_size);
+    test_simple_framebuffer(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
     test_dcache_fencei_and_tlb_gen(ram, ram_size);
 

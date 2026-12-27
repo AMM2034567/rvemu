@@ -552,10 +552,42 @@ function hostNetTx(ptr, len) {
   flushNetRx();
 }
 
+let fbActive = false;
+let fbReadyNotified = false;
+let fbLastSendMs = 0;
+
+function maybeSendFbFrame(force = false) {
+  if (arch !== "rv64" || !wasm64 || !wasm64.emu_fb_ptr) return;
+  const now = performance.now();
+  if (!force && now - fbLastSendMs < 33) return;
+  const dirty = wasm64.emu_fb_take_dirty();
+  if (!force && !dirty) return;
+  if (!fbActive) {
+    if (dirty && !fbReadyNotified) {
+      fbReadyNotified = true;
+      self.postMessage({ type: "fb_ready" });
+    }
+    return;
+  }
+  const width = wasm64.emu_fb_width();
+  const height = wasm64.emu_fb_height();
+  const byteLen = width * height * 4;
+  if (byteLen === 0) return;
+  const ptr = wasm64.emu_fb_ptr();
+  const copy = new Uint8Array(byteLen);
+  copy.set(new Uint8Array(wasm64.memory.buffer, ptr, byteLen));
+  fbLastSendMs = now;
+  if (!fbReadyNotified) {
+    fbReadyNotified = true;
+    self.postMessage({ type: "fb_ready" });
+  }
+  self.postMessage({ type: "fb_frame", width, height, buf: copy.buffer }, [copy.buffer]);
+}
+
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=10");
+      const resp = await fetch("rv64emu.wasm?v=11");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -671,6 +703,8 @@ function loadAndReset() {
 
     initVnet();
     netRxQueue = [];
+    fbReadyNotified = false;
+    fbLastSendMs = 0;
     if (vnet) vnet.reset();
     if (wasm.emu_net_attach) {
       wasm.emu_net_attach(vnet ? 1 : 0);
@@ -778,6 +812,7 @@ function tick() {
     sendStats(status === STATUS_WFI ? "wfi" : "running");
   }
 
+  maybeSendFbFrame(false);
   scheduleNextTick(status === STATUS_WFI);
 }
 
@@ -915,6 +950,9 @@ self.onmessage = async (ev) => {
       if (vnet) vnet.connectRelay(msg.url || "");
     } else if (msg.type === "net_disconnect") {
       if (vnet) vnet.disconnectRelay();
+    } else if (msg.type === "fb_active") {
+      fbActive = Boolean(msg.active);
+      if (fbActive) maybeSendFbFrame(true);
     } else if (msg.type === "rx") {
       if (!wasm) return;
       const bytes = msg.bytes;
