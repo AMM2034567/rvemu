@@ -12,7 +12,7 @@ RV64_CORE = \
 	src/rv64/rv64_fp.c \
 	src/rv64/rv64_cpu.c
 
-.PHONY: all test wasm demo clean
+.PHONY: all test cli relay wasm demo clean
 
 all: test wasm demo
 
@@ -28,6 +28,9 @@ test: build
 cli: build
 	$(CC) -std=c11 -O2 -Wall -Wextra -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -Isrc src/rv32emu.c src/main_cli.c -o build/rv32emu
 	$(CC) -std=c11 -O3 -Wall -Wextra -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L -Isrc/rv64 $(RV64_CORE) src/rv64/main_cli.c -o build/rv64emu -lm
+
+relay: build
+	$(CC) -std=c11 -Os -Wall -Wextra -D_DEFAULT_SOURCE -D_POSIX_C_SOURCE=200809L tools/net_relay.c -o build/rvemu-net-relay
 
 wasm:
 	$(CC) --target=wasm32 -std=c11 -O3 -Wall -Wextra -ffreestanding -nostdlib \

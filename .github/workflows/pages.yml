@@ -32,7 +32,7 @@ jobs:
         run: make CC=clang test
 
       - name: Build native CLIs
-        run: make CC=clang cli
+        run: make CC=clang cli relay
 
       - name: Build standalone WebAssembly modules & demo ROM
         run: make CC=clang wasm demo
