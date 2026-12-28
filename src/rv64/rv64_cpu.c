@@ -629,7 +629,8 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     if (use_builtin_sbi) {
         cpu->priv = RV64_PRIV_S;
         cpu->mideleg = RV64_MIP_SSIP | RV64_MIP_STIP | RV64_MIP_SEIP;
-        cpu->medeleg = 0x0000B109ull; /* U-ecall, breakpoints, page faults, misaligned */
+        /* Delegate misaligned, access, illegal instr (lazy FPU/SIGILL), breakpoint, U-ecall, page faults */
+        cpu->medeleg = 0x0000B1FFull;
     } else {
         cpu->priv = RV64_PRIV_M;
         cpu->mstatus |= (3ull << RV64_MSTATUS_MPP_SHFT);

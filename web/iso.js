@@ -100,8 +100,15 @@
     for (const e of entries) {
       if (e.isDir) continue;
       const low = e.path.toLowerCase();
-      if (low.endsWith(".mod")) continue;
-      if (!kernel && (low.includes("/vmlinuz") || low.endsWith("/image") || low === "/linux" || low.endsWith("/linux"))) {
+      if (low.endsWith(".mod") || low.endsWith(".ko")) continue;
+      if (
+        !kernel &&
+        (low.includes("/vmlinuz") ||
+          low.endsWith("/image") ||
+          low === "/linux" ||
+          low.endsWith("/linux") ||
+          low.endsWith("/kernel/kernel"))
+      ) {
         kernel = e;
       } else if (!initrd && (low.includes("/initramfs") || low.includes("/initrd"))) {
         initrd = e;
@@ -219,10 +226,63 @@
     );
   }
 
+  function flattenElf64Riscv(u8) {
+    if (u8.byteLength < 64) return null;
+    if (u8[0] !== 0x7f || u8[1] !== 0x45 || u8[2] !== 0x4c || u8[3] !== 0x46) return null;
+    if (u8[4] !== 2 || u8[5] !== 1) return null; // ELF64, little-endian
+    const dv = new DataView(u8.buffer, u8.byteOffset, u8.byteLength);
+    const eMachine = dv.getUint16(18, true);
+    if (eMachine !== 243) {
+      throw new Error(`ELF64 e_machine=${eMachine} is not RISC-V (243)`);
+    }
+    const ePhoff = Number(dv.getBigUint64(32, true));
+    const ePhentsize = dv.getUint16(54, true);
+    const ePhnum = dv.getUint16(56, true);
+    const basePa = 0x80200000n;
+    let maxEnd = basePa;
+    const segs = [];
+    for (let i = 0; i < ePhnum; i++) {
+      const o = ePhoff + i * ePhentsize;
+      if (o + 56 > u8.byteLength) break;
+      if (dv.getUint32(o, true) !== 1) continue; // PT_LOAD
+      const pOffset = Number(dv.getBigUint64(o + 8, true));
+      const pPaddr = dv.getBigUint64(o + 24, true);
+      const pFilesz = Number(dv.getBigUint64(o + 32, true));
+      const pMemsz = Number(dv.getBigUint64(o + 40, true));
+      if (pPaddr < basePa) {
+        throw new Error(`ELF64 PT_LOAD paddr 0x${pPaddr.toString(16)} is below 0x80200000`);
+      }
+      if (pOffset + pFilesz > u8.byteLength) {
+        throw new Error("ELF64 PT_LOAD segment extends past end of file");
+      }
+      const end = pPaddr + BigInt(pMemsz);
+      if (end > maxEnd) maxEnd = end;
+      segs.push({ pOffset, pPaddr, pFilesz });
+    }
+    if (segs.length === 0) {
+      throw new Error("ELF64 file has no PT_LOAD segments");
+    }
+    const flatLen = Number(maxEnd - basePa);
+    if (flatLen <= 0 || flatLen > 256 * 1024 * 1024) {
+      throw new Error(`ELF64 flattened kernel size out of range: ${flatLen} B`);
+    }
+    const flat = new Uint8Array(flatLen);
+    for (const s of segs) {
+      if (s.pFilesz > 0) {
+        flat.set(u8.subarray(s.pOffset, s.pOffset + s.pFilesz), Number(s.pPaddr - basePa));
+      }
+    }
+    return flat;
+  }
+
   async function unpackKernel(rawBytes) {
     const u8 = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
     if (isRawRiscvImage(u8)) {
       return { bytes: u8, format: "raw RISC-V Image" };
+    }
+    if (u8.byteLength >= 4 && u8[0] === 0x7f && u8[1] === 0x45 && u8[2] === 0x4c && u8[3] === 0x46) {
+      const flat = flattenElf64Riscv(u8);
+      return { bytes: flat, format: "ELF64 riscv64 -> flat Image" };
     }
     if (u8.byteLength >= 2 && u8[0] === 0x1f && u8[1] === 0x8b) {
       const dec = await gunzipBytes(u8);

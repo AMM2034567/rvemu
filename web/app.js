@@ -634,7 +634,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=14");
+const worker = new Worker("worker.js?v=15");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -846,7 +846,8 @@ async function bootCustom() {
   if (selectedArch === "rv64" && typeof rvemuIso !== "undefined") {
     const looksGzip = imgU8.byteLength >= 2 && imgU8[0] === 0x1f && imgU8[1] === 0x8b;
     const looksZimg = imgU8.byteLength >= 8 && imgU8[4] === 0x7a && imgU8[5] === 0x69 && imgU8[6] === 0x6d && imgU8[7] === 0x67;
-    if (looksGzip || looksZimg) {
+    const looksElf = imgU8.byteLength >= 4 && imgU8[0] === 0x7f && imgU8[1] === 0x45 && imgU8[2] === 0x4c && imgU8[3] === 0x46;
+    if (looksGzip || looksZimg || looksElf) {
       try {
         const unp = await rvemuIso.unpackKernel(imgU8);
         imgU8 = unp.bytes;
@@ -1078,6 +1079,9 @@ async function bootIsoFile(file) {
 
     if (vdbMb > 0) {
       writeTerminal(`Virtual disk : ${vdbMb} MiB sparse persistent (/dev/vdb, IndexedDB)\r\n`);
+    }
+    if (assets.kernel.path.toLowerCase().endsWith("/kernel/kernel")) {
+      writeTerminal(`\x1b[36mTip: at FreeBSD mountroot>, type: cd9660:/dev/vtbd0\x1b[0m\r\n`);
     }
     writeTerminal(`Booting RV64GC with ${effectiveRamMb} MiB RAM (direct ISO mode, RO lazy /dev/vda)...\r\n\r\n`);
     worker.postMessage(

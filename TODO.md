@@ -18,6 +18,7 @@
 - [x] 终端支持 **DEC Special Graphics** 制表符映射（`ESC ( 0` / `ESC ) 0` + `SO`/`SI` + `ESC c` 复位），Debian 安装器 / `htop` / `menuconfig` 边框线正常显示为 `┌─┐│└─┘`
 - [x] **Ubuntu 24.04 LTS (`noble`, `Linux 7.0.0-31-generic riscv64`)** 浏览器内无手动 DTB 直启实测通过（`Load Initrd…` + 自动 `1024 MiB RAM` + `auto-virt.dtb`，`simpledrm` + `goldfish_rtc` + `virtio_blk` + `Sv39` 全认，`14.10B` insn 到达 `casper` 交互式 netboot 提示符）
 - [x] 通用镜像启动 UI：`Load Initrd…`、`1024 MiB RAM`、自动 `auto-virt.dtb` 生成、自动解压 `gzip`/`EFI zboot-gzip` 内核与 initrd
+- [x] **FreeBSD 15.2-RELEASE `riscv64`**（非 Linux BSD 内核！）直启实测通过（修复 `medeleg = 0x0000B1FF` 支持惰性 FPU，`web/iso.js` 新增 ELF64 `PT_LOAD` 扁平化加载，`rv64emu.wasm` 零膨胀保持 **50.4 KB**；识别 `goldfish_rtc0`、`vtblk0` 581MB ISO，进入 `Welcome to FreeBSD!` 安装器）
 
 ---
 
