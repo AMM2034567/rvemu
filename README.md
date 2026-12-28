@@ -112,7 +112,22 @@ ip link set eth0 up && udhcpc -i eth0
 ```
 配合 `goldfish-rtc` 实时 UTC 时钟，可直接走 **`https://`** 访问 `wget` 与 `apk update`。
 
-### 5. 在 Alpine 里点亮 Xorg + JWM + `xterm` 图形桌面
+### 5. 在 Alpine 里点亮 Xorg + JWM + `xterm` 图形桌面（支持持久化秒启）
+
+工具栏选 **`vdb 256 MiB`** 或 **`512 MiB`** 后启动 Alpine，首次联网运行一键持久化脚本（自动格式化 `/dev/vdb`、缓存 `.apk` + 签名密钥 + `xorg.conf` + `.xinitrc` 到 `/mnt/vdb`）：
+```sh
+ip link set eth0 up && udhcpc -i eth0
+wget -qO- https://amm2034567.github.io/rvemu/alpine-desktop.sh | sh
+```
+脚本也会同步保存离线启动器到 `/mnt/vdb/start-desktop.sh`；**以后刷新页面重启后无需联网、无需中继，直接 1 行命令离线秒起桌面**：
+```sh
+mkdir -p /mnt/vdb && mount /dev/vdb /mnt/vdb && sh /mnt/vdb/start-desktop.sh
+```
+*(完整脚本源码见 [web/alpine-desktop.sh](web/alpine-desktop.sh)，支持 `--no-start` 与 `--reinstall` 参数。)*
+
+<details>
+<summary>手动分步命令（仅供参考）</summary>
+
 ```sh
 modprobe virtio_input evdev
 ip link set eth0 up && udhcpc -i eth0
@@ -150,6 +165,8 @@ EndSection
 EOF
 startx -- -keeptty
 ```
+
+</details>
 切换到 **`Split`** 或 **`FB`** 视图，点击画面即可直接用键盘和 1:1 绝对坐标鼠标操作桌面！
 
 ## 终端特性

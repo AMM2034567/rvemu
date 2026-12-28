@@ -30,9 +30,10 @@
 ## 待办事项
 
 ### 1. 存储与持久化
-- [ ] **Alpine 持久化桌面 / 系统**（刷新页面不丢已装软件包）
-  - 方案 A：`/dev/vdb` 存放 `apk` 本地缓存、`lbu` 配置或一键启动脚本（保留 ISO 启动，秒装本地包）
-  - 方案 B：直接安装到 `/dev/vdb` ext4 根盘，或制作现成桌面镜像通过 `Load Disk…` 启动
+- [x] **Alpine 持久化桌面 / 一键脚本**（方案 A，`web/alpine-desktop.sh` 已随 GitHub Pages 部署）
+  - [x] 首次联网自动格式化 `/dev/vdb`（ext4），将 `.apk` 包缓存、`APKINDEX`、签名密钥、`xorg.conf`、`.xinitrc` 存入 `/mnt/vdb` 并生成 `/mnt/vdb/start-desktop.sh`
+  - [x] 后续刷新页面重启后，无需联网/中继，挂载 `/dev/vdb` 运行 `sh /mnt/vdb/start-desktop.sh` 即可离线秒起 Xorg + JWM + `xterm`
+  - [ ] 后续可选：方案 B（直接安装到 `/dev/vdb` ext4 根盘，或制作现成桌面镜像通过 `Import…` 导入）
 - [x] **虚拟盘 UI 增强**
   - [x] `vdisk-select` 增加 `512 MiB` / `1 GiB` 选项（并记住上次选择）
   - [x] 增加 `Wipe vdb` 按钮（带确认弹窗，支持未启动时按当前档位直接清理 IndexedDB）
@@ -40,8 +41,8 @@
 - [ ] **极简浏览器文件管理器**：方便往虚拟盘拖入或导出文件
 
 ### 2. 图形界面与交互
-- [ ] **一键桌面脚本 & 文档整理**（记住已踩过的坑）
-  - 先单独 `apk add --no-cache eudev`，避免先装 `xorg-server` 后卡在 `llvm23-libs` 依赖循环
+- [x] **一键桌面脚本 & 文档整理**（已固化到 [web/alpine-desktop.sh](web/alpine-desktop.sh) 与 README）
+  - 先单独装 `eudev`，避免先装 `xorg-server` 后卡在 `llvm23-libs` 依赖循环
   - **不要**在串口里跑 `udevadm settle`（可能卡在内核等待），用 `udevadm trigger --action=add --subsystem-match=input` 即可
   - 必装 **`font-dejavu`**（JWM 默认主题依赖 `Sans-12:bold`）
   - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`

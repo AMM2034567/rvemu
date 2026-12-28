@@ -37,7 +37,7 @@ jobs:
       - name: Build standalone WebAssembly modules & demo ROM
         run: make CC=clang wasm demo
 
-      - name: Check JS syntax
+      - name: Check JS & shell syntax
         run: |
           node --check web/dtb.js
           node --check web/fzstd.js
@@ -47,6 +47,7 @@ jobs:
           node --check web/worker.js
           node --check web/app.js
           node --check scripts/net_relay.mjs
+          sh -n web/alpine-desktop.sh
 
       - name: Smoke-test Wasm modules
         run: |
