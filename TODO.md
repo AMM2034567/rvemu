@@ -16,6 +16,8 @@
 - [x] `goldfish-rtc` 实时时钟（`0x00101000`，IRQ 11），消除 `clock skew detected!` 并打通 **HTTPS / TLS**（`wget`、`apk update`）
 - [x] **Debian GNU/Linux 13 (trixie) `riscv64`** `mini.iso` 直启至安装器 TUI（修复 `CSR_SATP` WARL 过滤 `Sv57`/`Sv48` 回退 `Sv39`，并适配 `/linux` 与 `/install*` ISO 布局）
 - [x] 终端支持 **DEC Special Graphics** 制表符映射（`ESC ( 0` / `ESC ) 0` + `SO`/`SI` + `ESC c` 复位），Debian 安装器 / `htop` / `menuconfig` 边框线正常显示为 `┌─┐│└─┘`
+- [x] **Ubuntu 24.04 LTS (`noble`, `Linux 7.0.0-31-generic riscv64`)** 浏览器内无手动 DTB 直启实测通过（`Load Initrd…` + 自动 `1024 MiB RAM` + `auto-virt.dtb`，`simpledrm` + `goldfish_rtc` + `virtio_blk` + `Sv39` 全认，`14.10B` insn 到达 `casper` 交互式 netboot 提示符）
+- [x] 通用镜像启动 UI：`Load Initrd…`、`1024 MiB RAM`、自动 `auto-virt.dtb` 生成、自动解压 `gzip`/`EFI zboot-gzip` 内核与 initrd
 
 ---
 
@@ -37,7 +39,6 @@
   - **不要**在串口里跑 `udevadm settle`（可能卡在内核等待），用 `udevadm trigger --action=add --subsystem-match=input` 即可
   - 必装 **`font-dejavu`**（JWM 默认主题依赖 `Sans-12:bold`）
   - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`
-- [ ] **RAM 下拉菜单增加 `1024 MiB RAM`**（方便安装 `llvm23-libs` 等大体积软件包）
 - [ ] **Framebuffer 体验优化**：支持分辨率切换（如 `640×480` / `800×600` / `1024×768`）与全屏按钮
 - [ ] **GUI Phase 3 评估**：`virtio-gpu` 2D（已确认 Alpine 7.3.9 内核带 `CONFIG_DRM_VIRTIO_GPU=m`）
 - [ ] 排查 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（`keydown` + `input` 边界处理）

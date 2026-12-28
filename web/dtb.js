@@ -113,6 +113,7 @@
     bootargs = "console=ttyS0",
     initrdStart = 0,
     initrdEnd = 0,
+    enableBlk1 = true,
     enableBlk2 = false,
     enableNet = false,
     enableFb = false,
@@ -240,12 +241,14 @@
     f.propU32("interrupts", 10);
     f.endNode();
 
-    f.beginNode("virtio_mmio@10001000");
-    f.propStr("compatible", "virtio,mmio");
-    f.propU32("reg", 0, 0x10001000, 0, 0x1000);
-    f.propU32("interrupt-parent", 2);
-    f.propU32("interrupts", 1);
-    f.endNode();
+    if (enableBlk1) {
+      f.beginNode("virtio_mmio@10001000");
+      f.propStr("compatible", "virtio,mmio");
+      f.propU32("reg", 0, 0x10001000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 1);
+      f.endNode();
+    }
 
     if (enableBlk2) {
       f.beginNode("virtio_mmio@10002000");

@@ -25,6 +25,7 @@ const archRv64Btn = document.getElementById("arch-rv64");
 const metricCowWrap = document.getElementById("metric-cow-wrap");
 const metricCow = document.getElementById("metric-cow");
 const lblDisk = document.getElementById("lbl-disk");
+const lblInitrd = document.getElementById("lbl-initrd");
 const lblBios = document.getElementById("lbl-bios");
 const mmioFooter = document.getElementById("mmio-footer");
 
@@ -38,6 +39,7 @@ const btnReset = document.getElementById("btn-reset");
 const btnClear = document.getElementById("btn-clear");
 const fileImageInput = document.getElementById("file-image");
 const fileDtbInput = document.getElementById("file-dtb");
+const fileInitrdInput = document.getElementById("file-initrd");
 const fileDiskInput = document.getElementById("file-disk");
 const fileBiosInput = document.getElementById("file-bios");
 const fileIsoInput = document.getElementById("file-iso");
@@ -675,6 +677,8 @@ let customImage = null;
 let customImageName = "";
 let customDtb = null;
 let customDtbName = "";
+let customInitrd = null;
+let customInitrdName = "";
 let customDisk = null;
 let customDiskName = "";
 let customBios = null;
@@ -690,6 +694,7 @@ function setArch(nextArch) {
     ? "50.4 KB C→Wasm · dcache + blk + net + fb + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
+  lblInitrd.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
   btnClearCow.classList.toggle("hidden", !is64);
   netGroup.classList.toggle("hidden", !is64);
@@ -825,24 +830,105 @@ async function bootDemo() {
   }
 }
 
-function bootCustom() {
+async function bootCustom() {
   if (!customImage) return;
   currentIsoFile = null;
   clearTerminal();
-  const ramMb = parseInt(ramSelect.value, 10) || (selectedArch === "rv64" ? 128 : 64);
-  const imgCopy = customImage.slice(0);
-  const dtbCopy = customDtb ? customDtb.slice(0) : null;
+
+  let ramMb = parseInt(ramSelect.value, 10) || (selectedArch === "rv64" ? 128 : 64);
+  let imgU8 = new Uint8Array(customImage.slice(0));
+  let imgNote = "";
+  let initrdBuf = null;
+  let initrdAddr = 0;
+  let initrdEnd = 0;
+  let initrdNote = "";
+
+  if (selectedArch === "rv64" && typeof rvemuIso !== "undefined") {
+    const looksGzip = imgU8.byteLength >= 2 && imgU8[0] === 0x1f && imgU8[1] === 0x8b;
+    const looksZimg = imgU8.byteLength >= 8 && imgU8[4] === 0x7a && imgU8[5] === 0x69 && imgU8[6] === 0x6d && imgU8[7] === 0x67;
+    if (looksGzip || looksZimg) {
+      try {
+        const unp = await rvemuIso.unpackKernel(imgU8);
+        imgU8 = unp.bytes;
+        imgNote = ` [${unp.format}]`;
+      } catch (err) {
+        writeTerminal(`\x1b[33m[boot] Kernel unpack skipped: ${err.message}\x1b[0m\r\n`);
+      }
+    }
+  }
+
+  if (selectedArch === "rv64" && customInitrd) {
+    let initrdU8 = new Uint8Array(customInitrd.slice(0));
+    if (typeof rvemuIso !== "undefined" && rvemuIso.unpackInitrd) {
+      const unpI = await rvemuIso.unpackInitrd(initrdU8);
+      initrdU8 = unpI.bytes;
+      if (unpI.format !== "raw initrd") {
+        initrdNote = ` [${unpI.format}]`;
+      }
+    }
+    const totalBytes = imgU8.byteLength + initrdU8.byteLength;
+    const minRam = totalBytes > 96 * 1024 * 1024 ? 1024 : totalBytes > 48 * 1024 * 1024 ? 512 : 256;
+    if (ramMb < minRam) {
+      ramMb = minRam;
+      ramSelect.value = String(ramMb);
+      writeTerminal(`Auto-sized   : ${ramMb} MiB RAM (needed for ${(imgU8.byteLength / (1024 * 1024)).toFixed(1)} MiB kernel + ${(initrdU8.byteLength / (1024 * 1024)).toFixed(1)} MiB initrd)\r\n`);
+    }
+    const kernelEndOff = 0x200000 + imgU8.byteLength;
+    const alignedOff = Math.max(0x04000000, (kernelEndOff + 0x1fffff) & ~0x1fffff);
+    initrdAddr = 0x80000000 + alignedOff;
+    initrdEnd = initrdAddr + initrdU8.byteLength;
+    initrdBuf = initrdU8.buffer.byteLength === initrdU8.byteLength
+      ? initrdU8.buffer
+      : initrdU8.slice(0).buffer;
+  }
+
+  const imgCopy = imgU8.buffer.byteLength === imgU8.byteLength
+    ? imgU8.buffer
+    : imgU8.slice(0).buffer;
+  const vdbMb = selectedArch === "rv64" ? (parseInt(vdiskSelect.value, 10) || 0) : 0;
   const biosCopy = (selectedArch === "rv64" && customBios) ? customBios.slice(0) : null;
   const diskCopy = (selectedArch === "rv64" && customDisk) ? customDisk.slice(0) : null;
+
+  let dtbCopy = customDtb ? customDtb.slice(0) : null;
+  let dtbLabel = customDtbName;
+  if (selectedArch === "rv64" && !dtbCopy && typeof rvemuDtb !== "undefined") {
+    let bootargs = "console=ttyS0";
+    if (diskCopy && !initrdBuf) {
+      bootargs = "console=ttyS0 root=/dev/vda rw";
+    }
+    const autoDtb = rvemuDtb.buildRv64VirtDtb({
+      ramMb,
+      isa: "rv64imafdc",
+      bootargs,
+      initrdStart: initrdAddr,
+      initrdEnd,
+      enableBlk1: Boolean(diskCopy),
+      enableBlk2: vdbMb > 0,
+      enableNet: true,
+      enableFb: true,
+      enableInput: true,
+      enableRtc: true,
+      fbWidth: 800,
+      fbHeight: 600,
+    });
+    dtbCopy = autoDtb.buffer.byteLength === autoDtb.byteLength
+      ? autoDtb.buffer
+      : autoDtb.slice(0).buffer;
+    dtbLabel = `auto-virt.dtb (${bootargs})`;
+  } else if (selectedArch === "rv64" && dtbCopy && initrdBuf) {
+    writeTerminal(`\x1b[33m[boot] Using custom DTB with initrd @ 0x${initrdAddr.toString(16)}; ensure DTB declares linux,initrd-start/end.\x1b[0m\r\n`);
+  }
+
   const transfers = [imgCopy];
   if (dtbCopy) transfers.push(dtbCopy);
+  if (initrdBuf) transfers.push(initrdBuf);
   if (biosCopy) transfers.push(biosCopy);
   if (diskCopy) transfers.push(diskCopy);
 
-  const vdbMb = selectedArch === "rv64" ? (parseInt(vdiskSelect.value, 10) || 0) : 0;
   refreshCustomStatus("Running");
-  writeTerminal(`Booting [${selectedArch.toUpperCase()}] ${customImageName} (${(imgCopy.byteLength / 1024).toFixed(1)} KiB)` +
-    (dtbCopy ? ` + ${customDtbName}` : "") +
+  writeTerminal(`Booting [${selectedArch.toUpperCase()}] ${customImageName}${imgNote} (${(imgCopy.byteLength / (1024 * 1024)).toFixed(2)} MiB)` +
+    (dtbCopy ? ` + ${dtbLabel}` : "") +
+    (initrdBuf ? ` + initrd:${customInitrdName}${initrdNote} (${(initrdBuf.byteLength / (1024 * 1024)).toFixed(2)} MiB)` : "") +
     (diskCopy ? ` + disk:${customDiskName} (CoW)` : "") +
     (vdbMb > 0 ? ` + vdb:${vdbMb} MiB (sparse)` : "") +
     (biosCopy ? ` + bios:${customBiosName}` : "") +
@@ -852,6 +938,8 @@ function bootCustom() {
     arch: selectedArch,
     image: imgCopy,
     dtb: dtbCopy,
+    initrd: initrdBuf,
+    initrdAddr,
     bios: biosCopy,
     disk: diskCopy,
     diskName: diskCopy ? customDiskName : "",
@@ -871,6 +959,11 @@ function refreshCustomStatus(mode = "Ready") {
   }
   if (customDtb) {
     parts.push({ label: "DTB", name: customDtbName, meta: `${customDtb.byteLength} B` });
+  } else if (selectedArch === "rv64" && customImage) {
+    parts.push({ label: "DTB", name: "auto-virt.dtb", meta: "auto-generated" });
+  }
+  if (selectedArch === "rv64" && customInitrd) {
+    parts.push({ label: "Initrd", name: customInitrdName, meta: `${(customInitrd.byteLength / (1024 * 1024)).toFixed(1)} MiB` });
   }
   if (selectedArch === "rv64" && customDisk) {
     parts.push({ label: "Disk (CoW)", name: customDiskName, meta: `${(customDisk.byteLength / (1024 * 1024)).toFixed(1)} MiB` });
@@ -881,7 +974,7 @@ function refreshCustomStatus(mode = "Ready") {
   if (parts.length > 0) {
     setFileBannerParts(parts, mode === "Running" ? "" : " — click Boot Custom to run.");
   } else if (selectedArch === "rv64") {
-    fileInfo.textContent = "RV64GC selected — load Image, DTB, and optional Disk (.img / .cpio), then click Boot Custom.";
+    fileInfo.textContent = "RV64GC selected — Boot ISO, or load Image (+ optional Initrd / Disk / DTB / BIOS), then click Boot Custom.";
   }
 }
 
@@ -1022,7 +1115,10 @@ async function handleFile(file, kind) {
   if (kind === "dtb" || (!kind && lower.endsWith(".dtb"))) {
     customDtb = buf;
     customDtbName = file.name;
-  } else if (kind === "disk" || (!kind && /\.(img|ext2|ext4|raw|cpio)$/.test(lower))) {
+  } else if (kind === "initrd" || (!kind && (/^initr(d|amfs)/i.test(lower) || /\.cpio(\.gz)?$/i.test(lower)))) {
+    customInitrd = buf;
+    customInitrdName = file.name;
+  } else if (kind === "disk" || (!kind && /\.(img|ext2|ext4|raw)$/.test(lower))) {
     customDisk = buf;
     customDiskName = file.name;
   } else if (kind === "bios") {
@@ -1304,6 +1400,11 @@ fileImageInput.addEventListener("change", async () => {
 fileDtbInput.addEventListener("change", async () => {
   const f = fileDtbInput.files && fileDtbInput.files[0];
   if (f) await handleFile(f, "dtb");
+});
+
+fileInitrdInput.addEventListener("change", async () => {
+  const f = fileInitrdInput.files && fileInitrdInput.files[0];
+  if (f) await handleFile(f, "initrd");
 });
 
 fileDiskInput.addEventListener("change", async () => {

@@ -42,6 +42,10 @@
           Load DTB…
           <input id="file-dtb" type="file" hidden />
         </label>
+        <label id="lbl-initrd" class="btn hidden" for="file-initrd" title="Load an initrd / initramfs (cpio or .gz); auto-generates DTB if none loaded">
+          Load Initrd…
+          <input id="file-initrd" type="file" hidden />
+        </label>
         <label id="lbl-disk" class="btn hidden" for="file-disk">
           Load Disk…
           <input id="file-disk" type="file" hidden />
@@ -57,6 +61,7 @@
           <option value="128">128 MiB RAM</option>
           <option value="256">256 MiB RAM</option>
           <option value="512">512 MiB RAM</option>
+          <option value="1024">1024 MiB RAM</option>
         </select>
         <select id="vdisk-select" class="select hidden" aria-label="Persistent virtual disk (/dev/vdb)" title="Sparse writable virtio-blk disk (/dev/vdb) persisted in IndexedDB">
           <option value="0">No vdb</option>
@@ -102,9 +107,9 @@
     </footer>
   </div>
 
-  <script src="dtb.js?v=13"></script>
+  <script src="dtb.js?v=14"></script>
   <script src="iso.js?v=5"></script>
   <script src="input.js?v=12"></script>
-  <script src="app.js?v=15"></script>
+  <script src="app.js?v=16"></script>
 </body>
 </html>
