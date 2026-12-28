@@ -371,13 +371,45 @@ function scheduleVdbFlush() {
   vdbFlushTimer = setTimeout(() => { flushVdbToDb(); }, 120);
 }
 
-async function wipeVdbOverlay() {
-  if (vdbFlushTimer) { clearTimeout(vdbFlushTimer); vdbFlushTimer = null; }
-  vdbPendingFlush.clear();
-  vdbPendingDelete.clear();
-  vdbSectors.clear();
-  if (vdbKey && vdbPersistState !== "error") {
-    const key = vdbKey;
+function vdbKeyForMb(mb) {
+  return `vdb:default:${mb}m`;
+}
+
+async function readSectorsFromDb(key) {
+  const map = new Map();
+  const db = await openCowDb();
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readonly");
+    const store = tx.objectStore(IDB_STORE);
+    const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
+    const req = store.openCursor(range);
+    req.onsuccess = () => {
+      const cur = req.result;
+      if (cur) {
+        const rec = cur.value;
+        map.set(rec.sector, new Uint8Array(rec.data));
+        cur.continue();
+      }
+    };
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+  return map;
+}
+
+async function wipeVdbOverlay(targetMb) {
+  const mb = targetMb > 0 ? targetMb : (vdbSizeBytes > 0 ? Math.round(vdbSizeBytes / (1024 * 1024)) : 0);
+  const key = mb > 0 ? vdbKeyForMb(mb) : vdbKey;
+  const affectsActive = key && key === vdbKey;
+
+  if (affectsActive) {
+    if (vdbFlushTimer) { clearTimeout(vdbFlushTimer); vdbFlushTimer = null; }
+    vdbPendingFlush.clear();
+    vdbPendingDelete.clear();
+    vdbSectors.clear();
+  }
+  let ok = false;
+  if (key && (!affectsActive || vdbPersistState !== "error")) {
     try {
       const db = await openCowDb();
       await new Promise((resolve, reject) => {
@@ -387,12 +419,170 @@ async function wipeVdbOverlay() {
         tx.oncomplete = () => resolve();
         tx.onerror = () => reject(tx.error);
       });
-      vdbPersistState = "saved";
+      if (affectsActive) vdbPersistState = "saved";
+      ok = true;
     } catch {
-      vdbPersistState = "error";
+      if (affectsActive) vdbPersistState = "error";
     }
   }
   sendStats(running ? "running" : "halted");
+  return { mb, ok };
+}
+
+/* Build a sparse raw .img Blob using a single shared 1 MiB zero chunk for gaps. */
+const ZERO_GAP_CHUNK = new Uint8Array(1024 * 1024);
+
+function buildSparseImageBlob(sectorMap, totalBytes) {
+  const totalSectors = Math.floor(totalBytes / SECTOR_SIZE);
+  const sorted = Array.from(sectorMap.keys())
+    .filter((s) => s >= 0 && s < totalSectors)
+    .sort((a, b) => a - b);
+
+  const parts = [];
+  const pushZeros = (byteCount) => {
+    let rem = byteCount;
+    while (rem > 0) {
+      const n = Math.min(rem, ZERO_GAP_CHUNK.byteLength);
+      parts.push(n === ZERO_GAP_CHUNK.byteLength ? ZERO_GAP_CHUNK : ZERO_GAP_CHUNK.subarray(0, n));
+      rem -= n;
+    }
+  };
+
+  let cursor = 0;
+  let i = 0;
+  while (i < sorted.length) {
+    const runStart = sorted[i];
+    if (runStart > cursor) {
+      pushZeros((runStart - cursor) * SECTOR_SIZE);
+    }
+    let runEnd = runStart;
+    while (i + 1 < sorted.length && sorted[i + 1] === runEnd + 1) {
+      i++;
+      runEnd = sorted[i];
+    }
+    const runLen = runEnd - runStart + 1;
+    if (runLen === 1) {
+      parts.push(sectorMap.get(runStart));
+    } else {
+      const merged = new Uint8Array(runLen * SECTOR_SIZE);
+      for (let k = 0; k < runLen; k++) {
+        merged.set(sectorMap.get(runStart + k), k * SECTOR_SIZE);
+      }
+      parts.push(merged);
+    }
+    cursor = runEnd + 1;
+    i++;
+  }
+  if (cursor < totalSectors) {
+    pushZeros((totalSectors - cursor) * SECTOR_SIZE);
+  }
+  return { blob: new Blob(parts, { type: "application/octet-stream" }), writtenSectors: sorted.length };
+}
+
+async function exportVdb(targetMb) {
+  const mb = targetMb > 0 ? targetMb : (vdbSizeBytes > 0 ? Math.round(vdbSizeBytes / (1024 * 1024)) : 0);
+  if (mb <= 0) {
+    self.postMessage({ type: "tx", text: "\r\n\x1b[33m[vdb] Select a vdb size before exporting.\x1b[0m\r\n" });
+    return;
+  }
+  const key = vdbKeyForMb(mb);
+  let sectorMap;
+  if (key === vdbKey) {
+    await flushVdbToDb();
+    sectorMap = vdbSectors;
+  } else {
+    try {
+      sectorMap = await readSectorsFromDb(key);
+    } catch (err) {
+      self.postMessage({ type: "tx", text: `\r\n\x1b[31m[vdb] Export failed (IndexedDB): ${err.message}\x1b[0m\r\n` });
+      return;
+    }
+  }
+  const { blob, writtenSectors } = buildSparseImageBlob(sectorMap, mb * 1024 * 1024);
+  self.postMessage({
+    type: "vdb_exported",
+    mb,
+    blob,
+    filename: `rv64-vdb-${mb}m.img`,
+    writtenSectors,
+  });
+}
+
+async function importVdb(file, targetMb) {
+  const mb = targetMb > 0 ? targetMb : 64;
+  const maxBytes = mb * 1024 * 1024;
+  if (!file || file.size === 0) {
+    self.postMessage({ type: "tx", text: "\r\n\x1b[33m[vdb] Import skipped: empty file.\x1b[0m\r\n" });
+    return;
+  }
+  if (file.size > maxBytes) {
+    self.postMessage({ type: "tx", text: `\r\n\x1b[31m[vdb] Import failed: file (${(file.size / (1024 * 1024)).toFixed(1)} MiB) exceeds vdb ${mb} MiB.\x1b[0m\r\n` });
+    return;
+  }
+  const key = vdbKeyForMb(mb);
+  const affectsActive = key === vdbKey;
+  const totalSectors = Math.ceil(file.size / SECTOR_SIZE);
+  const nextMap = new Map();
+
+  const db = await openCowDb();
+  // Clear existing sectors for this vdb slot first.
+  await new Promise((resolve, reject) => {
+    const tx = db.transaction(IDB_STORE, "readwrite");
+    const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
+    tx.objectStore(IDB_STORE).delete(range);
+    tx.oncomplete = () => resolve();
+    tx.onerror = () => reject(tx.error);
+  });
+
+  const SCAN_CHUNK = 1024 * 1024; // 1 MiB (2048 sectors)
+  const reader = typeof FileReaderSync !== "undefined" ? new FileReaderSync() : null;
+  let written = 0;
+
+  for (let off = 0; off < file.size; off += SCAN_CHUNK) {
+    const end = Math.min(file.size, off + SCAN_CHUNK);
+    const slice = file.slice(off, end);
+    const raw = new Uint8Array(reader ? reader.readAsArrayBuffer(slice) : await slice.arrayBuffer());
+    const batch = [];
+    for (let pos = 0; pos < raw.byteLength; pos += SECTOR_SIZE) {
+      const secIndex = Math.floor((off + pos) / SECTOR_SIZE);
+      if (secIndex >= totalSectors) break;
+      const chunkLen = Math.min(SECTOR_SIZE, raw.byteLength - pos);
+      const view = raw.subarray(pos, pos + chunkLen);
+      if (isAllZeroSector(view)) continue;
+      const copy = new Uint8Array(SECTOR_SIZE);
+      copy.set(view, 0);
+      nextMap.set(secIndex, copy);
+      batch.push({ disk: key, sector: secIndex, data: copy });
+      written++;
+    }
+    if (batch.length > 0) {
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        const store = tx.objectStore(IDB_STORE);
+        for (const item of batch) {
+          store.put({ disk: item.disk, sector: item.sector, data: item.data.slice(0) });
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+    }
+  }
+
+  if (affectsActive) {
+    if (vdbFlushTimer) { clearTimeout(vdbFlushTimer); vdbFlushTimer = null; }
+    vdbPendingFlush.clear();
+    vdbPendingDelete.clear();
+    vdbSectors = nextMap;
+    vdbPersistState = "saved";
+  }
+  sendStats(running ? "running" : "halted");
+  self.postMessage({
+    type: "vdb_imported",
+    mb,
+    writtenSectors: written,
+    filename: file.name || "vdb.img",
+    active: affectsActive,
+  });
 }
 
 const decoder = new TextDecoder("utf-8", { fatal: false });
@@ -769,6 +959,7 @@ function sendStats(statusLabel) {
     vdbDirty: vdbSectors.size,
     vdbPersist: vdbPersistState,
     vdbEnabled: vdbSizeBytes > 0,
+    vdbMb: vdbSizeBytes > 0 ? Math.round(vdbSizeBytes / (1024 * 1024)) : 0,
   });
 }
 
@@ -968,8 +1159,15 @@ self.onmessage = async (ev) => {
       await clearCowOverlay();
       self.postMessage({ type: "tx", text: "\r\n\x1b[33m[cow] Cleared persisted vda overlay\x1b[0m\r\n" });
     } else if (msg.type === "wipe_vdb") {
-      await wipeVdbOverlay();
-      self.postMessage({ type: "tx", text: "\r\n\x1b[33m[vdb] Wiped sparse virtual disk\x1b[0m\r\n" });
+      const res = await wipeVdbOverlay(msg.vdbMb || 0);
+      self.postMessage({
+        type: "tx",
+        text: `\r\n\x1b[33m[vdb] Wiped sparse virtual disk${res.mb > 0 ? ` (${res.mb} MiB)` : ""}\x1b[0m\r\n`,
+      });
+    } else if (msg.type === "export_vdb") {
+      await exportVdb(msg.vdbMb || 0);
+    } else if (msg.type === "import_vdb") {
+      await importVdb(msg.file, msg.vdbMb || 0);
     } else if (msg.type === "net_connect") {
       initVnet();
       if (vnet) vnet.connectRelay(msg.url || "");

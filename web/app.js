@@ -44,11 +44,17 @@ const fileDiskInput = document.getElementById("file-disk");
 const fileBiosInput = document.getElementById("file-bios");
 const fileIsoInput = document.getElementById("file-iso");
 const ramSelect = document.getElementById("ram-select");
+const vdbGroup = document.getElementById("vdb-group");
 const vdiskSelect = document.getElementById("vdisk-select");
+const btnExportVdb = document.getElementById("btn-export-vdb");
+const fileImportVdbInput = document.getElementById("file-import-vdb");
+const btnWipeVdb = document.getElementById("btn-wipe-vdb");
+
+const VALID_VDB_SIZES = ["0", "64", "128", "256", "512", "1024"];
 
 try {
   const savedVdb = localStorage.getItem("rvemu-vdb-mb");
-  if (savedVdb !== null && ["0", "64", "128", "256"].includes(savedVdb)) {
+  if (savedVdb !== null && VALID_VDB_SIZES.includes(savedVdb)) {
     vdiskSelect.value = savedVdb;
   }
   const savedRelay = localStorage.getItem("rvemu-net-relay");
@@ -634,12 +640,14 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=15");
+const worker = new Worker("worker.js?v=16");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
 let viewMode = "term"; // "term" | "fb" | "split"
 let fbImageData = null;
+let lastVdbDirty = -1;
+let activeVdbMb = 0;
 
 function setViewMode(mode) {
   viewMode = mode;
@@ -684,6 +692,13 @@ let customDiskName = "";
 let customBios = null;
 let customBiosName = "";
 
+function updateVdbControls() {
+  const mb = parseInt(vdiskSelect.value, 10) || 0;
+  const hasVdb = mb > 0;
+  if (btnExportVdb) btnExportVdb.disabled = !hasVdb;
+  if (btnWipeVdb) btnWipeVdb.disabled = !hasVdb;
+}
+
 function setArch(nextArch) {
   selectedArch = nextArch === "rv64" ? "rv64" : "rv32";
   const is64 = selectedArch === "rv64";
@@ -691,7 +706,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "50.4 KB C→Wasm · dcache + blk + net + fb + input + rtc"
+    ? "50.5 KB C→Wasm · dcache + blk + net + fb + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
@@ -699,7 +714,8 @@ function setArch(nextArch) {
   btnClearCow.classList.toggle("hidden", !is64);
   netGroup.classList.toggle("hidden", !is64);
   viewGroup.classList.toggle("hidden", !is64);
-  vdiskSelect.classList.toggle("hidden", !is64);
+  vdbGroup.classList.toggle("hidden", !is64);
+  updateVdbControls();
   metricCowWrap.classList.toggle("hidden", !is64);
   btnDemo.classList.toggle("hidden", is64);
   if (!is64) {
@@ -754,6 +770,8 @@ worker.onmessage = (ev) => {
     metricMips.textContent = msg.mips.toFixed(1);
     metricInsn.textContent = formatCount(msg.instret);
     if (msg.arch === "rv64") {
+      lastVdbDirty = msg.vdbEnabled ? (msg.vdbDirty || 0) : -1;
+      activeVdbMb = msg.vdbEnabled ? (parseInt(msg.vdbMb, 10) || 0) : 0;
       const pState = (msg.cowPersist === "saving" || msg.vdbPersist === "saving") ? "saving"
         : (msg.cowPersist === "error" || msg.vdbPersist === "error") ? "error"
         : (msg.cowPersist === "saved" || msg.vdbPersist === "saved") ? "saved"
@@ -795,6 +813,22 @@ worker.onmessage = (ev) => {
     }
   } else if (msg.type === "fb_frame") {
     renderFbFrame(msg.width, msg.height, msg.buf);
+  } else if (msg.type === "vdb_exported") {
+    const url = URL.createObjectURL(msg.blob);
+    const a = document.createElement("a");
+    a.href = url;
+    a.download = msg.filename || `rv64-vdb-${msg.mb}m.img`;
+    document.body.appendChild(a);
+    a.click();
+    a.remove();
+    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    writeTerminal(`\r\n\x1b[32m[vdb] Exported ${a.download} (${msg.mb} MiB raw, ${msg.writtenSectors} non-zero sectors)\x1b[0m\r\n`);
+  } else if (msg.type === "vdb_imported") {
+    if (msg.mb === (parseInt(vdiskSelect.value, 10) || 0)) {
+      lastVdbDirty = msg.writtenSectors;
+    }
+    const kib = (msg.writtenSectors * 512 / 1024).toFixed(1);
+    writeTerminal(`\r\n\x1b[32m[vdb] Imported ${msg.filename} into ${msg.mb} MiB slot (${msg.writtenSectors} non-zero sectors, ${kib} KiB stored)${msg.active ? "" : " — boot/reset to mount"}\x1b[0m\r\n`);
   } else if (msg.type === "reboot_iso") {
     if (currentIsoFile) {
       bootIsoFile(currentIsoFile);
@@ -1437,6 +1471,63 @@ viewFbBtn.addEventListener("click", () => setViewMode("fb"));
 viewSplitBtn.addEventListener("click", () => setViewMode("split"));
 vdiskSelect.addEventListener("change", () => {
   try { localStorage.setItem("rvemu-vdb-mb", vdiskSelect.value); } catch {}
+  lastVdbDirty = -1;
+  updateVdbControls();
+  if (selectedArch === "rv64") {
+    const mb = parseInt(vdiskSelect.value, 10) || 0;
+    writeTerminal(`\r\n\x1b[36m[vdb] Selected ${mb > 0 ? `${mb} MiB sparse disk` : "No vdb"} (takes effect on next Boot / Reset)\x1b[0m\r\n`);
+  }
+});
+
+btnExportVdb.addEventListener("click", () => {
+  const mb = parseInt(vdiskSelect.value, 10) || 0;
+  if (mb <= 0) return;
+  if (activeVdbMb === mb && lastVdbDirty === 0 && !confirm(`/dev/vdb (${mb} MiB) currently reports 0 written sectors in this session. Export a ${mb} MiB .img anyway?`)) {
+    focusTerminal();
+    return;
+  }
+  writeTerminal(`\r\n\x1b[36m[vdb] Preparing ${mb} MiB backup image...\x1b[0m\r\n`);
+  worker.postMessage({ type: "export_vdb", vdbMb: mb });
+  focusTerminal();
+});
+
+fileImportVdbInput.addEventListener("change", async () => {
+  const f = fileImportVdbInput.files && fileImportVdbInput.files[0];
+  fileImportVdbInput.value = "";
+  if (!f) return;
+  const maxMb = 1024;
+  if (f.size > maxMb * 1024 * 1024) {
+    writeTerminal(`\r\n\x1b[31m[vdb] File too large (${(f.size / (1024 * 1024)).toFixed(1)} MiB). Max supported vdb size is ${maxMb} MiB.\x1b[0m\r\n`);
+    return;
+  }
+  const fileMb = f.size / (1024 * 1024);
+  let targetMb = parseInt(vdiskSelect.value, 10) || 0;
+  if (targetMb === 0 || fileMb > targetMb) {
+    const fit = [64, 128, 256, 512, 1024].find((s) => s >= fileMb);
+    if (!fit) return;
+    targetMb = fit;
+    vdiskSelect.value = String(targetMb);
+    try { localStorage.setItem("rvemu-vdb-mb", String(targetMb)); } catch {}
+    updateVdbControls();
+  }
+  if (!confirm(`Import "${f.name}" (${fileMb.toFixed(1)} MiB) into /dev/vdb (${targetMb} MiB slot)? Existing sectors in that slot will be replaced.`)) {
+    focusTerminal();
+    return;
+  }
+  writeTerminal(`\r\n\x1b[36m[vdb] Importing ${f.name} into ${targetMb} MiB sparse slot...\x1b[0m\r\n`);
+  worker.postMessage({ type: "import_vdb", file: f, vdbMb: targetMb });
+  focusTerminal();
+});
+
+btnWipeVdb.addEventListener("click", () => {
+  const mb = parseInt(vdiskSelect.value, 10) || 0;
+  if (mb <= 0) return;
+  if (!confirm(`Wipe all persisted sectors in /dev/vdb (${mb} MiB)? This cannot be undone.`)) {
+    focusTerminal();
+    return;
+  }
+  worker.postMessage({ type: "wipe_vdb", vdbMb: mb });
+  focusTerminal();
 });
 
 termWrap.addEventListener("dragover", (ev) => {

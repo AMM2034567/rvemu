@@ -200,6 +200,23 @@ html, body {
   gap: 4px;
 }
 
+.vdb-group {
+  display: inline-flex;
+  align-items: center;
+  gap: 4px;
+}
+
+.btn-compact {
+  padding: 6px 9px;
+  font-size: 12px;
+}
+
+.btn-danger-ghost:hover:not(:disabled) {
+  border-color: rgba(248, 113, 113, 0.55);
+  color: #fca5a5;
+  background: rgba(239, 68, 68, 0.12);
+}
+
 .net-input {
   width: 158px;
   padding: 5px 8px;

@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rvemu — RISC-V (RV32IMA / RV64GC) in the Browser</title>
-  <link rel="stylesheet" href="style.css?v=13" />
+  <link rel="stylesheet" href="style.css?v=14" />
 </head>
 <body>
   <div class="app">
@@ -63,12 +63,22 @@
           <option value="512">512 MiB RAM</option>
           <option value="1024">1024 MiB RAM</option>
         </select>
-        <select id="vdisk-select" class="select hidden" aria-label="Persistent virtual disk (/dev/vdb)" title="Sparse writable virtio-blk disk (/dev/vdb) persisted in IndexedDB">
-          <option value="0">No vdb</option>
-          <option value="64" selected>vdb 64 MiB</option>
-          <option value="128">vdb 128 MiB</option>
-          <option value="256">vdb 256 MiB</option>
-        </select>
+        <div id="vdb-group" class="vdb-group hidden">
+          <select id="vdisk-select" class="select" aria-label="Persistent virtual disk (/dev/vdb)" title="Sparse writable virtio-blk disk (/dev/vdb) persisted in IndexedDB">
+            <option value="0">No vdb</option>
+            <option value="64" selected>vdb 64 MiB</option>
+            <option value="128">vdb 128 MiB</option>
+            <option value="256">vdb 256 MiB</option>
+            <option value="512">vdb 512 MiB</option>
+            <option value="1024">vdb 1 GiB</option>
+          </select>
+          <button id="btn-export-vdb" class="btn btn-compact" type="button" title="Export /dev/vdb as a raw .img backup">Export</button>
+          <label id="lbl-import-vdb" class="btn btn-compact" for="file-import-vdb" title="Import a raw .img file into sparse /dev/vdb (zero sectors skipped)">
+            Import…
+            <input id="file-import-vdb" type="file" accept=".img,.raw,.bin,.ext2,.ext4" hidden />
+          </label>
+          <button id="btn-wipe-vdb" class="btn btn-compact btn-danger-ghost" type="button" title="Wipe all persisted IndexedDB sectors in /dev/vdb">Wipe vdb</button>
+        </div>
         <button id="btn-boot-custom" class="btn" type="button" disabled>Boot Custom</button>
       </div>
       <div class="toolbar-group">
@@ -111,6 +121,6 @@
   <script src="dtb.js?v=15"></script>
   <script src="iso.js?v=7"></script>
   <script src="input.js?v=12"></script>
-  <script src="app.js?v=19"></script>
+  <script src="app.js?v=20"></script>
 </body>
 </html>

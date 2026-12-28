@@ -94,7 +94,7 @@ TODO.md                    # 后续计划清单
 - 仅挂主磁盘无 initrd 时自动附加 `root=/dev/vda rw`。
 
 ### 3. 持久化存储
-- **`/dev/vdb`（默认启用）**：工具栏下拉可选 `64 / 128 / 256 MiB`，写入的 512B 扇区异步刷入浏览器 IndexedDB（`rvemu-cow-v1`），刷新页面和重启浏览器均保留；写全零自动回收。
+- **`/dev/vdb`（默认启用）**：工具栏下拉可选 `64 / 128 / 256 / 512 MiB / 1 GiB`（记忆上次选择），写入的 512B 扇区异步刷入浏览器 IndexedDB（`rvemu-cow-v1`），刷新页面和重启浏览器均保留；写全零自动回收。支持 **`Export`**（稀疏 `Blob` 导出 `.img` 备份，1 GiB 不爆内存）、**`Import…`**（流式导入并跳过全零扇区，自动匹配档位）与 **`Wipe vdb`**。
 - **`/dev/vda` CoW 覆盖层**：在 `Load Disk…` 模式下所有修改均写入 IndexedDB，可点击 **`Clear CoW`** 清空。
 
 ### 4. 联网与 HTTPS
