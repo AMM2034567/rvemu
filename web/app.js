@@ -864,6 +864,15 @@ async function bootDemo() {
   }
 }
 
+function makeRngSeed() {
+  if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
+    const seed = new Uint8Array(64);
+    crypto.getRandomValues(seed);
+    return seed;
+  }
+  return null;
+}
+
 async function bootCustom() {
   if (!customImage) return;
   currentIsoFile = null;
@@ -947,6 +956,7 @@ async function bootCustom() {
       enableFb: true,
       enableInput: true,
       enableRtc: true,
+      rngSeed: makeRngSeed(),
       fbWidth: 800,
       fbHeight: 600,
     });
@@ -1086,6 +1096,7 @@ async function bootIsoFile(file) {
       enableFb: true,
       enableInput: true,
       enableRtc: true,
+      rngSeed: makeRngSeed(),
       fbWidth: 800,
       fbHeight: 600,
     });

@@ -54,7 +54,7 @@
 ### 3. 网络体验
 - [ ] **优化联网方案**：评估无本地 relay 方案（`web/net.js` 已预留 `createWispTransport` 扩展口，可接 Wisp / 公共中继或内网说明）
 - [ ] **Relay 打包分发**：通过 GitHub Actions Release 自动产出 Windows / Linux / macOS 版 `rvemu-net-relay`
-- [ ] 排查 Fastly 单个边缘节点（`151.101.2.132:443`）偶发 TLS 建连后卡住的问题
+- [x] **消除开机 CRNG 熵饥饿导致的 HTTPS/TLS 与 `fontconfig` 阻塞**：在 `web/dtb.js` `/chosen` 节点注入 64 字节真随机 `rng-seed`（`crypto.getRandomValues`），实测 Alpine `random: crng init done` 从 **`260.8s`** 降至 **`0.000000s`**，`wget https://...` 开机即下 **`4.29s`**（`rv64emu.wasm` 零膨胀）；顺带验证 `web/alpine-desktop.sh` 离线重启（`96/96` 包零报错）
 
 ### 4. 更多发行版 & 系统特性
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**

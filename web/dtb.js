@@ -119,6 +119,7 @@
     enableFb = false,
     enableInput = false,
     enableRtc = false,
+    rngSeed = null,
     fbWidth = 800,
     fbHeight = 600,
   } = {}) {
@@ -136,6 +137,9 @@
     f.beginNode("chosen");
     f.propStr("bootargs", bootargs);
     f.propStr("stdout-path", "/soc/serial@10000000");
+    if (rngSeed && rngSeed.length > 0) {
+      f.prop("rng-seed", rngSeed);
+    }
     if (initrdEnd > initrdStart) {
       f.propU32("linux,initrd-start", Math.floor(initrdStart / 4294967296), initrdStart >>> 0);
       f.propU32("linux,initrd-end", Math.floor(initrdEnd / 4294967296), initrdEnd >>> 0);
