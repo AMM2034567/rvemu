@@ -1,81 +1,184 @@
-# rv32emu
+# rvemu
 
-一个从零用纯 **C11** 写的轻量 **RISC-V (RV32IMA + Zicsr)** 虚拟机：
-- 同一份核心代码同时编译为 **Windows 原生命令行程序**（本地调试/跑测试）和 **8.7 KB、零依赖的纯净 WebAssembly 模块**（直接丢到 GitHub Pages 就能在浏览器跑！）。
-- 内置一个用 Clang 编译的**真实裸机 RV32IMA 交互式 Demo Shell**（`guest/demo.c` → `web/demo.bin`），打开网页立刻就能敲命令。
-- 同时支持在浏览器里直接拖入/加载真正的 **RV32IMA NOMMU Linux `Image` + `.dtb`** 启动（完全在本地 RAM 运行，不上传任何文件）。
+一个从零用纯 **C11** 写的轻量浏览器端 **RISC-V（RV32IMA / RV64GC）** 虚拟机 —— 零 Emscripten、零 Rust、零第三方运行时依赖，直接部署在 GitHub Pages 上就能跑完整的 Linux / BSD 发行版和图形桌面。
+
+- **在线体验**：https://amm2034567.github.io/rvemu/
+- **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
+- **`web/rv64emu.wasm`**：**50.4 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
+
+## 已实测跑通的系统
+
+| 系统 | 架构 / 内核 | 启动方式 | 实测结果 |
+| --- | --- | --- | --- |
+| **Alpine Linux 3.25.1** | `riscv64` / `Linux 7.3.9-0-lts` | `Boot ISO…`（88.9 MiB，懒加载） | ✅ 完整 OpenRC 登录、HTTPS `apk update`/`add`、**Xorg + JWM + `xterm` 图形桌面 + 键鼠交互** |
+| **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 Debian 安装器 TUI（含 DEC 制表符边框），峰值 **117.8 MIPS** |
+| **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，浏览器内直达 `casper` 交互式 netboot 提示符，峰值 **97.0 MIPS** |
+| **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（ELF64 自动扁平化） | ✅ 惰性 FPU、`goldfish_rtc0`、`vtblk0` 581MB ISO，进入 `Welcome to FreeBSD!` 安装器 |
+| **Built-in Demo ROM** | `RV32IMA` bare-metal | 默认自动启动 | ✅ `help`/`uname`/`info`/`fib`/`bench`（手机端亦可跑 **43.3 MIPS**） |
+
+> 注：以上均在本地 `rv64emu.wasm` / `rv64emu.exe` 实测；Wasm 微基准 **110+ MIPS**，实机 Alpine 启动冷引导约 **56s**。
 
 ## 目录结构
 
-```
+```text
 src/
-  rv32emu.h        # 模拟器接口、内存映射与状态结构
-  rv32emu.c        # 无 libc 依赖的 RV32IMA + Zicsr + CLINT + 8250 UART + Syscon 核心
-  main_cli.c       # 原生 CLI 宿主（支持 Linux Image + DTB 与交互式终端）
-  main_wasm.c      # 纯净 freestanding Wasm 导出层
-tests/
-  test_rv32.c      # RV32I / M / A / CSR / Trap / CLINT / UART 单元测试
-guest/
-  start.S          # 裸机 RISC-V 启动汇编
-  link.ld          # 链接脚本 (0x80000000)
-  demo.c           # 内置裸机 RV32IMA 交互式 Shell
-web/
-  index.html       # 静态网页入口（可直接部署 GitHub Pages）
-  style.css        # 终端 UI 样式
-  worker.js        # Web Worker（后台跑 Wasm，主线程不卡顿）
-  app.js           # 极简 ANSI 终端渲染与文件加载器
-  rv32emu.wasm     # 构建产物（~8.7 KB）
-  demo.bin         # 构建产物（~7.1 KB）
+  rv32emu.h / rv32emu.c    # 纯 C11 RV32IMA + Zicsr 核心
+  main_cli.c / main_wasm.c # RV32 原生 CLI 与 freestanding Wasm 导出层
+  rv64/
+    rv64.h                 # RV64GC 内存映射、状态结构与 API
+    rv64_cpu.c             # RV64IMAFDC 解释器 + 预解码 dcache + CSR/SATP WARL
+    rv64_fp.c              # RV64F / RV64D 浮点指令
+    rv64_mmu.c             # Sv39 MMU + 2048-entry TLB（tlb_gen O(1) 刷新）
+    rv64_sbi.c             # 内置最小 SBI v1.0（BASE/TIME/IPI/RFENCE/HSM/SRST + legacy）
+    rv64_plic.c            # SiFive PLIC 双上下文中断控制器
+    rv64_uart.c            # 中断驱动 8250/16550 UART
+    rv64_bus.c             # 物理总线、CLINT、Syscon、goldfish-rtc、Framebuffer
+    rv64_virtio_blk.c      # 双槽位 virtio-mmio v2 块设备（/dev/vda, /dev/vdb）
+    rv64_virtio_net.c      # virtio-mmio v2 网卡
+    rv64_virtio_input.c    # 双槽位 virtio-mmio v2 输入设备（键盘 + 绝对坐标鼠标）
+    main_cli.c / main_wasm.c
+tools/
+  net_relay.c              # 零依赖独立 C11 WebSocket 网络中继（WinSock2 / POSIX）
 scripts/
-  build.ps1        # 一键构建脚本
+  net_relay.mjs            # 零依赖 Node.js WebSocket 网络中继
+  build.ps1                # Windows 一键构建脚本
+tests/
+  test_rv32.c / test_rv64.c
+guest/
+  start.S / link.ld / demo.c
+web/
+  index.html / style.css / app.js
+  worker.js                # Web Worker（MessageChannel 零延迟调度 + FileReaderSync 懒加载）
+  dtb.js                   # 纯 JS Flattened Device Tree (FDT/DTB) 生成器
+  iso.js                   # ISO 9660 + Rock Ridge 解析 + gzip / EFI zboot-gzip / ELF64 扁平化
+  input.js                 # DOM 键鼠 → Linux evdev 事件映射（105 键 + 绝对坐标）
+  net.js                   # 纯 JS L2/L3/L4 虚拟路由器（ARP/IPv4/ICMP/DHCP/TCP/UDP，预留 Wisp 接口）
+  rv32emu.wasm / rv64emu.wasm / demo.bin
+TODO.md                    # 后续计划清单
 ```
-
-## 内存映射（兼容 mini-rv32ima Linux DTB）
-
-| 设备 | 起始地址 | 说明 |
-| --- | --- | --- |
-| 8250/16550 UART | `0x10000000` | 串口输入/输出（轮询 + LSR） |
-| CLINT | `0x11000000` | `mtimecmp` (`+0x4000`), `mtime` (`+0xBFF8`) |
-| Syscon | `0x11100000` | 写入 `0x5555` 关机，`0x7777` 重启 |
-| RAM | `0x80000000` | 默认 64 MiB，可配置 |
-
-启动协议符合 RISC-V Linux 约定：`pc = 0x80000000`，`a0 = 0`（hartid），`a1 = dtb_addr`（DTB 位于 RAM 顶部对齐处）。
-
-## 构建与测试
-
-前置依赖：带 `wasm32` 与 `riscv32` 目标的 LLVM/Clang（无需 Emscripten、无需 Rust）。
-
-```powershell
-powershell -ExecutionPolicy Bypass -File scripts/build.ps1
-```
-
-构建脚本会依次生成并验证：
-1. `build/rv32emu.exe` / `build/test_rv32.exe` / `web/rv32emu.wasm`（8.7 KB）/ `web/demo.bin`（RV32IMA）
-2. `build/rv64emu.exe` / `build/test_rv64.exe` / `web/rv64emu.wasm`（31.0 KB，**RV64GC / IMAFDC** + Sv39 + PLIC + 内置 SBI + `virtio-blk`）
 
 ## RV64GC 内存映射（兼容 QEMU `virt`）
 
-| 设备 | 起始地址 | IRQ (PLIC) | 说明 |
+| 设备 | 起始地址 | PLIC IRQ | 说明 |
 | --- | --- | --- | --- |
 | Syscon | `0x00100000` | — | 写入 `0x5555` 关机，`0x7777` 重启 |
+| `goldfish-rtc` | `0x00101000` | `11` | 实时 UTC 时钟（消除 `clock skew`，支持 HTTPS/TLS） |
 | CLINT | `0x02000000` | Local | `msip` / `mtimecmp` / `mtime` (10 MHz) |
 | PLIC | `0x0C000000` | — | M/S 双上下文中断控制器 |
-| 8250 UART | `0x10000000` | `10` | 中断驱动串口 |
-| `virtio-blk` | `0x10001000` | `1` | Virtio-MMIO v2 块设备（浏览器使用内存 + CoW 覆盖层） |
-| RAM | `0x80000000` | — | 默认 128 MiB |
+| 8250 UART | `0x10000000` | `10` | 中断驱动串口（`/dev/ttyS0`） |
+| `virtio-blk` #0 | `0x10001000` | `1` | `/dev/vda`：只读懒加载 ISO 或 CoW 可写磁盘（IndexedDB） |
+| `virtio-blk` #1 | `0x10002000` | `2` | `/dev/vdb`：稀疏持久化虚拟磁盘（IndexedDB，未写扇区 0 占用） |
+| `virtio-net` | `0x10003000` | `3` | `eth0`（`10.0.2.15/24`，网关 `10.0.2.2`，DNS `10.0.2.3`） |
+| `virtio-input` #0 | `0x10004000` | `4` | `rv64emu Keyboard`（`EV_KEY` `1..127`） |
+| `virtio-input` #1 | `0x10005000` | `5` | `rv64emu Tablet`（`ABS_X/Y` `0..32767` + 按键 + 滚轮） |
+| `simple-framebuffer` | `0x40000000` | — | 800×600 `a8r8g8b8` 独立 2 MiB 显存 |
+| RAM | `0x80000000` | — | 支持 `16` ~ `1024 MiB`（按镜像自动扩容） |
 
-CLI 启动示例（不传 `--bios` 自动启用内置 SBI，传 `--bios fw_jump.bin` 则走 OpenSBI）：
+## 快速上手（浏览器端）
+
+### 1. 直接引导 `.iso`
+切到 **`RV64GC`**，点击 **`Boot ISO…`**（或直接把 `.iso` 拖进页面）：
+- **Alpine / Debian**：自动识别内核、initrd 与 `grub.cfg` / `extlinux.conf`，使用原生 `DecompressionStream("gzip")` 预解压，并按扇区懒加载 ISO 到 `/dev/vda`。
+- **FreeBSD 15.2**：自动识别 `/boot/kernel/kernel` 并扁平化 ELF64 `PT_LOAD` 段（62.4 MiB → 11.4 MiB）；到达 `mountroot>` 后输入：
+  ```sh
+  cd9660:/dev/vtbd0
+  ```
+
+### 2. 通用 `Image` + `Initrd` 启动（免手动 DTB）
+切到 **`RV64GC`**，分别加载内核（`Load Image…`）和 initrd（`Load Initrd…`，支持 `.cpio` / `.cpio.gz` / `initrd*`），直接点 **`Boot Custom`** 即可：
+- 未手动提供 `.dtb` 时自动生成完整的 `auto-virt.dtb`（含 `blk`/`net`/`fb`/`input`/`rtc` 与 `linux,initrd-start/end`）；
+- 自动按内核与 initrd 大小扩容至 `512` / `1024 MiB RAM`；
+- 支持自动解压 `gzip`、`EFI zboot (gzip)` 与扁平化 `ELF64 riscv64` 内核；
+- 仅挂主磁盘无 initrd 时自动附加 `root=/dev/vda rw`。
+
+### 3. 持久化存储
+- **`/dev/vdb`（默认启用）**：工具栏下拉可选 `64 / 128 / 256 MiB`，写入的 512B 扇区异步刷入浏览器 IndexedDB（`rvemu-cow-v1`），刷新页面和重启浏览器均保留；写全零自动回收。
+- **`/dev/vda` CoW 覆盖层**：在 `Load Disk…` 模式下所有修改均写入 IndexedDB，可点击 **`Clear CoW`** 清空。
+
+### 4. 联网与 HTTPS
+启动本地中继（任选其一，默认监听 `ws://127.0.0.1:8787`）：
 ```powershell
-.\build\rv64emu.exe Image --dtb virt.dtb --disk rootfs.ext2 --ram-mb 128
+# 独立 C 版（零依赖，默认 DNS 223.5.5.5）
+.\build\rvemu-net-relay.exe
+
+# 或 Node.js 版
+node scripts/net_relay.mjs --dns 223.5.5.5
+```
+网页工具栏点击 **`Net`** 变成绿色 **`Net ON`** 后，在 Alpine 里执行：
+```sh
+ip link set eth0 up && udhcpc -i eth0
+```
+配合 `goldfish-rtc` 实时 UTC 时钟，可直接走 **`https://`** 访问 `wget` 与 `apk update`。
+
+### 5. 在 Alpine 里点亮 Xorg + JWM + `xterm` 图形桌面
+```sh
+modprobe virtio_input evdev
+ip link set eth0 up && udhcpc -i eth0
+echo "https://dl-cdn.alpinelinux.org/alpine/edge/main" >> /etc/apk/repositories
+echo "https://dl-cdn.alpinelinux.org/alpine/edge/community" >> /etc/apk/repositories
+apk update
+
+# 1. 先单独装 eudev，再启动 udevd 给 event0/event1 打标（不要跑 udevadm settle）
+apk add --no-cache eudev
+/sbin/udevd --daemon
+udevadm trigger --action=add --subsystem-match=input
+
+# 2. 扩容 tmpfs 并安装桌面（JWM 默认主题需要 font-dejavu）
+mount -o remount,size=380M /
+apk add --no-cache xorg-server xinit xf86-video-fbdev xf86-input-libinput jwm xterm font-dejavu
+fc-cache -f
+
+# 3. 强制走 fbdev（无需 libLLVM），启动桌面
+echo "exec jwm" > ~/.xinitrc
+cat > /etc/X11/xorg.conf <<'EOF'
+Section "Module"
+  Disable "glx"
+  Disable "glamoregl"
+EndSection
+Section "Device"
+  Identifier "FB"
+  Driver "fbdev"
+  Option "fbdev" "/dev/fb0"
+EndSection
+Section "Screen"
+  Identifier "Screen0"
+  Device "FB"
+  DefaultDepth 24
+EndSection
+EOF
+startx -- -keeptty
+```
+切换到 **`Split`** 或 **`FB`** 视图，点击画面即可直接用键盘和 1:1 绝对坐标鼠标操作桌面！
+
+## 终端特性
+- 完整 VT100 / ANSI 转义（清屏/擦除/光标定位/增删行列/OSC 吞并）
+- 16 色 / 256 色 / 24-bit Truecolor（含 ISO-8613-6 冒号语法）
+- **DEC Special Graphics** 制表符映射（`ESC ( 0` / `ESC ) 0` + `SO`/`SI`），`d-i` / `htop` / `menuconfig` 边框清晰渲染
+- 手机软键盘与中文 IME 适配
+
+## 构建与测试
+
+前置依赖：支持 `wasm32` 与 `riscv32` 目标的 LLVM/Clang（无需 Emscripten / Rust）。
+
+```bash
+# Linux / macOS / CI
+make CC=clang test cli relay wasm demo
 ```
 
-## 直接引导官方 `.iso`（如 `alpine-standard-3.25.1-riscv64.iso`）
+```powershell
+# Windows PowerShell
+powershell -ExecutionPolicy Bypass -File scripts/build.ps1
+```
 
-网页端已内置零依赖 **ISO 9660 + Rock Ridge 解析器**（`web/iso.js`）与 **JS 设备树生成器**（`web/dtb.js`）：
-- 点击 **`Boot ISO…`** 或直接将 `.iso` 拖进终端窗口即可自动识别 `/boot/vmlinuz-*`、`/boot/initramfs-*` 和 `grub.cfg`/`extlinux.conf`；
-- 利用浏览器原生 `DecompressionStream("gzip")` 预解压内核与 `initramfs`（跳过内核内软件 gzip 解压，启动速度提升数倍）；
-- 自动将 `.iso` 以零拷贝方式挂载到 `virtio-blk`（`/dev/vda`）并生成匹配 QEMU `virt` 的 DTB 直接启动！
-- 已实测从官方原版 **`alpine-standard-3.25.1-riscv64.iso`（88.9 MiB）** 启动 **`Linux 7.3.9-0-lts`**，经 `Alpine Init` → `modloop-lts` → `switch_root` → `OpenRC` 完整进入 **`Welcome to Alpine Linux 3.25 / Kernel 7.3.9-0-lts on riscv64 (/dev/ttyS0)`**。
+原生 CLI 运行示例：
+```powershell
+# RV64GC（不传 --bios 使用内置 SBI；传 --bios fw_jump.bin 走 OpenSBI）
+.\build\rv64emu.exe linux --initrd initrd --initrd-addr 0x84000000 --dtb virt.dtb --ram-mb 1024
+
+# RV32IMA
+.\build\rv32emu.exe Image --dtb sixtyfourmb.dtb --ram-mb 64
+```
+*(按 `Ctrl-]` 强制退出原始终端模式。)*
 
 ## 本地启动网页版
 
@@ -83,46 +186,12 @@ CLI 启动示例（不传 `--bios` 自动启用内置 SBI，传 `--bios fw_jump.
 python -m http.server 8080 -d web
 ```
 
-然后浏览器打开 `http://localhost:8080`，即可看到内置 RV32IMA Demo 启动并进入 `riscv:/#`。
+打开 `http://localhost:8080` 即可。
 
-可用命令：`help`、`uname`、`info`、`uptime`、`echo`、`fib 20`、`bench`、`clear`、`reboot`、`poweroff`。
+## GitHub Pages 自动部署
 
-## 启动真正的 RV32IMA Linux（CLI 或浏览器）
+仓库已配置 [.github/workflows/pages.yml](.github/workflows/pages.yml)，推送到 `main` 会自动编译并运行 RV32 + RV64 单元测试、构建原生 CLI 与 Wasm/Demo、执行 JS 语法与 Wasm 冒烟测试，并发布 `web/` 到 GitHub Pages。
 
-准备好兼容 `mini-rv32ima` 内存映射的 `Image`（NOMMU RV32IMA Linux 内核 + initramfs）和 `sixtyfourmb.dtb`（例如来自 `cnlohr/mini-rv32ima` 的发布包或 Buildroot 自编译产物）：
+## 后续路线图
 
-- **CLI 方式**：
-  ```powershell
-  .\build\rv32emu.exe Image --dtb sixtyfourmb.dtb --ram-mb 64
-  ```
-  *(按 `Ctrl-]` 强制退出原始终端模式)*
-- **浏览器方式**：
-  打开网页，点击工具栏 `Load Image…` 和 `Load DTB…`（或直接把两个文件拖进终端窗口），选择 `64 MiB RAM`，点 `Boot Custom`。
-
-## 部署到 GitHub Pages（已配好 Actions）
-
-仓库已包含 [.github/workflows/pages.yml](.github/workflows/pages.yml) 和 [Makefile](Makefile)，每次推送到 `main`/`master` 会自动：
-1. 安装 `clang` / `lld` / `llvm` 并编译运行 RV32 + RV64 单元测试；
-2. 重新编译 `web/rv32emu.wasm`、`web/rv64emu.wasm` 和 `web/demo.bin`；
-3. 执行 JS 语法检查与 Node.js Wasm 冒烟测试；
-4. 自动部署 `web/` 到 GitHub Pages。
-
-首次启用步骤：
-```powershell
-git init -b main
-git add .
-git commit -m "feat: rv32ima and rv64imac (sv39 + virtio-blk + IndexedDB CoW) browser emulators"
-git remote add origin https://github.com/<你的用户名>/<仓库名>.git
-git push -u origin main
-```
-然后在 GitHub 仓库页面打开 **Settings → Pages → Build and deployment → Source**，选择 **`GitHub Actions`** 即可自动上线！
-
-*(注：`images/` 与 `build/` 已加入 `.gitignore`，不会把十几 MB 的测试镜像推上仓库；本地随时可用 `scripts/make_rv64_dtb.py` 重新生成 `virt.dtb`。)*
-
-## 后续可玩路线图
-
-- [ ] 跑通真实 `mini-rv32ima` Linux 镜像并做回归测试
-- [ ] 支持 Sv32 MMU / 升级 RV64GC + Sv39 跑完整 Alpine / Buildroot 发行版
-- [ ] 增加 `virtio-blk` 虚拟块设备（IndexedDB / 分块 HTTP Range 懒加载）
-- [ ] 增加简易 Framebuffer（Canvas 渲染图形界面）
-- [ ] 状态快照导出 / 导入
+完整的待办清单与想法见 [TODO.md](TODO.md)。
