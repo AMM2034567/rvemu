@@ -171,6 +171,8 @@
     f.propStr("status", "okay");
     f.propStr("compatible", "riscv");
     f.propStr("riscv,isa", isa);
+    f.propStr("riscv,isa-base", "rv64i");
+    f.propStr("riscv,isa-extensions", "i", "m", "a", "f", "d", "c", "zicsr", "zifencei");
     f.propStr("mmu-type", "riscv,sv39");
 
     f.beginNode("interrupt-controller");

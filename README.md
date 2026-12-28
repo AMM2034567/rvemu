@@ -4,7 +4,7 @@
 
 - **在线体验**：https://amm2034567.github.io/rvemu/
 - **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
-- **`web/rv64emu.wasm`**：**50.4 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
+- **`web/rv64emu.wasm`**：**50.5 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
 
 ## 已实测跑通的系统
 
@@ -14,6 +14,7 @@
 | **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 Debian 安装器 TUI（含 DEC 制表符边框），峰值 **117.8 MIPS** |
 | **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，浏览器内直达 `casper` 交互式 netboot 提示符，峰值 **97.0 MIPS** |
 | **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（ELF64 自动扁平化） | ✅ 惰性 FPU、`goldfish_rtc0`、`vtblk0` 581MB ISO，进入 `Welcome to FreeBSD!` 安装器 |
+| **Ubuntu 26.04 LTS (resolute)** | `riscv64` / `Linux 7.0.0-30-generic` | `Load Image…` + `Load Initrd…`（`EFI zboot-zstd`） | ⚠️ 内核完整启动至 `Run /init`（`fzstd.js` + `riscv,isa-extensions`）；用户态 `ld.so` 强制要求 **RVA23**（`Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0`），超出 RV64GC 范围 |
 | **Built-in Demo ROM** | `RV32IMA` bare-metal | 默认自动启动 | ✅ `help`/`uname`/`info`/`fib`/`bench`（手机端亦可跑 **43.3 MIPS**） |
 
 > 注：以上均在本地 `rv64emu.wasm` / `rv64emu.exe` 实测；Wasm 微基准 **110+ MIPS**，实机 Alpine 启动冷引导约 **56s**。
@@ -49,8 +50,9 @@ guest/
 web/
   index.html / style.css / app.js
   worker.js                # Web Worker（MessageChannel 零延迟调度 + FileReaderSync 懒加载）
-  dtb.js                   # 纯 JS Flattened Device Tree (FDT/DTB) 生成器
-  iso.js                   # ISO 9660 + Rock Ridge 解析 + gzip / EFI zboot-gzip / ELF64 扁平化
+  dtb.js                   # 纯 JS Flattened Device Tree (FDT/DTB) 生成器（含 riscv,isa-extensions）
+  fzstd.js                 # 零依赖纯 JS zstd 解压器（MIT，8.4 KB，用于 EFI zboot-zstd）
+  iso.js                   # ISO 9660 + Rock Ridge 解析 + gzip / zstd / EFI zboot / ELF64 扁平化
   input.js                 # DOM 键鼠 → Linux evdev 事件映射（105 键 + 绝对坐标）
   net.js                   # 纯 JS L2/L3/L4 虚拟路由器（ARP/IPv4/ICMP/DHCP/TCP/UDP，预留 Wisp 接口）
   rv32emu.wasm / rv64emu.wasm / demo.bin
@@ -88,7 +90,7 @@ TODO.md                    # 后续计划清单
 切到 **`RV64GC`**，分别加载内核（`Load Image…`）和 initrd（`Load Initrd…`，支持 `.cpio` / `.cpio.gz` / `initrd*`），直接点 **`Boot Custom`** 即可：
 - 未手动提供 `.dtb` 时自动生成完整的 `auto-virt.dtb`（含 `blk`/`net`/`fb`/`input`/`rtc` 与 `linux,initrd-start/end`）；
 - 自动按内核与 initrd 大小扩容至 `512` / `1024 MiB RAM`；
-- 支持自动解压 `gzip`、`EFI zboot (gzip)` 与扁平化 `ELF64 riscv64` 内核；
+- 支持自动解压 `gzip`、`zstd`、`EFI zboot (gzip/zstd)` 与扁平化 `ELF64 riscv64` 内核；
 - 仅挂主磁盘无 initrd 时自动附加 `root=/dev/vda rw`。
 
 ### 3. 持久化存储

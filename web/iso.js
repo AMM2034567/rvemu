@@ -275,6 +275,17 @@
     return flat;
   }
 
+  function unzstdBytes(bytes) {
+    if (typeof globalScope.fzstd === "undefined" || !globalScope.fzstd.decompress) {
+      throw new Error("zstd decoder (fzstd.js) is not loaded");
+    }
+    return globalScope.fzstd.decompress(bytes instanceof Uint8Array ? bytes : new Uint8Array(bytes));
+  }
+
+  function isZstd(u8) {
+    return u8.byteLength >= 4 && u8[0] === 0x28 && u8[1] === 0xb5 && u8[2] === 0x2f && u8[3] === 0xfd;
+  }
+
   async function unpackKernel(rawBytes) {
     const u8 = rawBytes instanceof Uint8Array ? rawBytes : new Uint8Array(rawBytes);
     if (isRawRiscvImage(u8)) {
@@ -287,6 +298,10 @@
     if (u8.byteLength >= 2 && u8[0] === 0x1f && u8[1] === 0x8b) {
       const dec = await gunzipBytes(u8);
       return { bytes: dec, format: "gzip -> RISC-V Image" };
+    }
+    if (isZstd(u8)) {
+      const dec = unzstdBytes(u8);
+      return { bytes: dec, format: "zstd -> RISC-V Image" };
     }
     // Linux EFI zboot format ("zimg" at offset 4)
     if (
@@ -304,9 +319,13 @@
         const dec = await gunzipBytes(payload);
         return { bytes: dec, format: "EFI zboot (gzip) -> RISC-V Image" };
       }
+      if (compName === "zstd") {
+        const dec = unzstdBytes(payload);
+        return { bytes: dec, format: "EFI zboot (zstd) -> RISC-V Image" };
+      }
       throw new Error(`EFI zboot compression '${compName}' is not supported natively in browser yet`);
     }
-    throw new Error("Unrecognized kernel image format (expected raw RISC-V Image, gzip, or EFI zboot-gzip)");
+    throw new Error("Unrecognized kernel image format (expected raw RISC-V Image, ELF64, gzip, zstd, or EFI zboot gzip/zstd)");
   }
 
   function extractBootargsFromCfg(cfgText) {
@@ -327,6 +346,14 @@
       try {
         const dec = await gunzipBytes(u8);
         return { bytes: dec, format: "gzip -> cpio" };
+      } catch {
+        // Fallback: pass compressed initrd to Linux kernel
+      }
+    }
+    if (isZstd(u8) && typeof globalScope.fzstd !== "undefined") {
+      try {
+        const dec = unzstdBytes(u8);
+        return { bytes: dec, format: "zstd -> cpio" };
       } catch {
         // Fallback: pass compressed initrd to Linux kernel
       }

@@ -845,10 +845,14 @@ async function bootCustom() {
 
   if (selectedArch === "rv64" && typeof rvemuIso !== "undefined") {
     const looksGzip = imgU8.byteLength >= 2 && imgU8[0] === 0x1f && imgU8[1] === 0x8b;
+    const looksZstd = imgU8.byteLength >= 4 && imgU8[0] === 0x28 && imgU8[1] === 0xb5 && imgU8[2] === 0x2f && imgU8[3] === 0xfd;
     const looksZimg = imgU8.byteLength >= 8 && imgU8[4] === 0x7a && imgU8[5] === 0x69 && imgU8[6] === 0x6d && imgU8[7] === 0x67;
     const looksElf = imgU8.byteLength >= 4 && imgU8[0] === 0x7f && imgU8[1] === 0x45 && imgU8[2] === 0x4c && imgU8[3] === 0x46;
-    if (looksGzip || looksZimg || looksElf) {
+    if (looksGzip || looksZstd || looksZimg || looksElf) {
       try {
+        if (looksZimg || looksZstd) {
+          writeTerminal(`Unpacking kernel (${looksZimg ? "EFI zboot" : "zstd"})...\r\n`);
+        }
         const unp = await rvemuIso.unpackKernel(imgU8);
         imgU8 = unp.bytes;
         imgNote = ` [${unp.format}]`;

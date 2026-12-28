@@ -1438,15 +1438,24 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
                 write_rd = true;
                 break;
             }
-            switch (f3) {
-            case 0: rval = (f7 == 0x20u) ? (rv1 - rv2) : (rv1 + rv2); break;
-            case 1: rval = rv1 << (rv2 & 0x3Fu); break;
-            case 2: rval = ((int64_t)rv1 < (int64_t)rv2) ? 1u : 0u; break;
-            case 3: rval = (rv1 < rv2) ? 1u : 0u; break;
-            case 4: rval = rv1 ^ rv2; break;
-            case 5: rval = (f7 == 0x20u) ? (uint64_t)((int64_t)rv1 >> (rv2 & 0x3Fu)) : (rv1 >> (rv2 & 0x3Fu)); break;
-            case 6: rval = rv1 | rv2; break;
-            case 7: rval = rv1 & rv2; break;
+            if (f7 == 0u) {
+                switch (f3) {
+                case 0: rval = rv1 + rv2; break;
+                case 1: rval = rv1 << (rv2 & 0x3Fu); break;
+                case 2: rval = ((int64_t)rv1 < (int64_t)rv2) ? 1u : 0u; break;
+                case 3: rval = (rv1 < rv2) ? 1u : 0u; break;
+                case 4: rval = rv1 ^ rv2; break;
+                case 5: rval = rv1 >> (rv2 & 0x3Fu); break;
+                case 6: rval = rv1 | rv2; break;
+                case 7: rval = rv1 & rv2; break;
+                }
+            } else if (f7 == 0x20u && f3 == 0u) {
+                rval = rv1 - rv2;
+            } else if (f7 == 0x20u && f3 == 5u) {
+                rval = (uint64_t)((int64_t)rv1 >> (rv2 & 0x3Fu));
+            } else {
+                take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
+                goto end_insn;
             }
             write_rd = true;
             break;
@@ -1458,11 +1467,20 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
                 write_rd = true;
                 break;
             }
-            switch (f3) {
-            case 0: rval = (f7 == 0x20u) ? sext32(a - b) : sext32(a + b); break;
-            case 1: rval = sext32(a << (b & 0x1Fu)); break;
-            case 5: rval = (f7 == 0x20u) ? sext32((uint32_t)((int32_t)a >> (b & 0x1Fu))) : sext32(a >> (b & 0x1Fu)); break;
-            default: take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc); goto end_insn;
+            if (f7 == 0u) {
+                switch (f3) {
+                case 0: rval = sext32(a + b); break;
+                case 1: rval = sext32(a << (b & 0x1Fu)); break;
+                case 5: rval = sext32(a >> (b & 0x1Fu)); break;
+                default: take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc); goto end_insn;
+                }
+            } else if (f7 == 0x20u && f3 == 0u) {
+                rval = sext32(a - b);
+            } else if (f7 == 0x20u && f3 == 5u) {
+                rval = sext32((uint32_t)((int32_t)a >> (b & 0x1Fu)));
+            } else {
+                take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
+                goto end_insn;
             }
             write_rd = true;
             break;
