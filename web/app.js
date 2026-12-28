@@ -648,6 +648,21 @@ let viewMode = "term"; // "term" | "fb" | "split"
 let fbImageData = null;
 let lastVdbDirty = -1;
 let activeVdbMb = 0;
+let lastExportUrl = null;
+let lastExportTimer = null;
+
+function revokeLastExportUrl() {
+  if (lastExportTimer) {
+    clearTimeout(lastExportTimer);
+    lastExportTimer = null;
+  }
+  if (lastExportUrl) {
+    URL.revokeObjectURL(lastExportUrl);
+    lastExportUrl = null;
+  }
+}
+
+window.addEventListener("beforeunload", revokeLastExportUrl);
 
 function setViewMode(mode) {
   viewMode = mode;
@@ -706,7 +721,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "50.5 KB C→Wasm · dcache + blk + net + fb + input + rtc"
+    ? "50.6 KB C→Wasm · dcache + blk + net + fb + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
@@ -814,14 +829,17 @@ worker.onmessage = (ev) => {
   } else if (msg.type === "fb_frame") {
     renderFbFrame(msg.width, msg.height, msg.buf);
   } else if (msg.type === "vdb_exported") {
+    revokeLastExportUrl();
     const url = URL.createObjectURL(msg.blob);
+    lastExportUrl = url;
     const a = document.createElement("a");
     a.href = url;
     a.download = msg.filename || `rv64-vdb-${msg.mb}m.img`;
     document.body.appendChild(a);
     a.click();
     a.remove();
-    setTimeout(() => URL.revokeObjectURL(url), 5000);
+    // Keep object URL alive for 60s so large 512 MiB / 1 GiB downloads finish cleanly.
+    lastExportTimer = setTimeout(revokeLastExportUrl, 60000);
     writeTerminal(`\r\n\x1b[32m[vdb] Exported ${a.download} (${msg.mb} MiB raw, ${msg.writtenSectors} non-zero sectors)\x1b[0m\r\n`);
   } else if (msg.type === "vdb_imported") {
     if (msg.mb === (parseInt(vdiskSelect.value, 10) || 0)) {
@@ -1077,7 +1095,11 @@ async function bootIsoFile(file) {
     }
     writeTerminal(`Bootargs     : ${bootargs}\r\n`);
 
-    const neededRamMb = (initrdBytes && (unpacked.bytes.byteLength + initrdBytes.byteLength) > 48 * 1024 * 1024) ? 512 : 256;
+    const isoTotalBytes = unpacked.bytes.byteLength + (initrdBytes ? initrdBytes.byteLength : 0);
+    const neededRamMb = !initrdBytes ? 256
+      : isoTotalBytes > 96 * 1024 * 1024 ? 1024
+      : isoTotalBytes > 48 * 1024 * 1024 ? 512
+      : 256;
     const effectiveRamMb = Math.max(neededRamMb, ramMb);
     if (effectiveRamMb !== ramMb) {
       ramSelect.value = String(effectiveRamMb);

@@ -94,6 +94,7 @@ mount_vdb() {
     }
   fi
   mkfs.ext4 -F -L rvemu-desktop "$VDB_DEV"
+  sync
   mount -t ext4 "$VDB_DEV" "$MNT"
 }
 

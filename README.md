@@ -4,7 +4,7 @@
 
 - **在线体验**：https://amm2034567.github.io/rvemu/
 - **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
-- **`web/rv64emu.wasm`**：**50.5 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
+- **`web/rv64emu.wasm`**：**50.6 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
 
 ## 已实测跑通的系统
 
@@ -13,7 +13,8 @@
 | **Alpine Linux 3.25.1** | `riscv64` / `Linux 7.3.9-0-lts` | `Boot ISO…`（88.9 MiB，懒加载） | ✅ 完整 OpenRC 登录、HTTPS `apk update`/`add`、**Xorg + JWM + `xterm` 图形桌面 + 键鼠交互** |
 | **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 Debian 安装器 TUI（含 DEC 制表符边框），峰值 **117.8 MIPS** |
 | **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，浏览器内直达 `casper` 交互式 netboot 提示符，峰值 **97.0 MIPS** |
-| **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（ELF64 自动扁平化） | ✅ 惰性 FPU、`goldfish_rtc0`、`vtblk0` 581MB ISO，进入 `Welcome to FreeBSD!` 安装器 |
+| **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（581 MiB，懒加载 + ELF64 扁平化） | ✅ 浏览器端实测通过：惰性 FPU、`goldfish_rtc0`、`vtblk0/1`、`vtnet0`（DHCP + HTTPS `fetch` + `drill`），`Welcome to FreeBSD!`（峰值 **166.3 MIPS**） |
+| **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ⚠️ 浏览器端直启挂载 `airootfs.sfs` 并进入 `systemd`（`journald`/`networkd`/`udevd` 全绿，峰值 **162.7 MIPS**）；待优化 `ttyS0` 超时与 `ldconfig`/时间同步等待 |
 | **Ubuntu 26.04 LTS (resolute)** | `riscv64` / `Linux 7.0.0-30-generic` | `Load Image…` + `Load Initrd…`（`EFI zboot-zstd`） | ⚠️ 内核完整启动至 `Run /init`（`fzstd.js` + `riscv,isa-extensions`）；用户态 `ld.so` 强制要求 **RVA23**（`Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0`），超出 RV64GC 范围 |
 | **Built-in Demo ROM** | `RV32IMA` bare-metal | 默认自动启动 | ✅ `help`/`uname`/`info`/`fib`/`bench`（手机端亦可跑 **43.3 MIPS**） |
 
@@ -95,6 +96,7 @@ TODO.md                    # 后续计划清单
 
 ### 3. 持久化存储
 - **`/dev/vdb`（默认启用）**：工具栏下拉可选 `64 / 128 / 256 / 512 MiB / 1 GiB`（记忆上次选择），写入的 512B 扇区异步刷入浏览器 IndexedDB（`rvemu-cow-v1`），刷新页面和重启浏览器均保留；写全零自动回收。支持 **`Export`**（稀疏 `Blob` 导出 `.img` 备份，1 GiB 不爆内存）、**`Import…`**（流式导入并跳过全零扇区，自动匹配档位）与 **`Wipe vdb`**。
+  - *(注：在 `Boot Custom` 且未挂载自定义磁盘 `/dev/vda` 时，Linux 内核会按探测顺序将 `/dev/vdb` 命名为 `/dev/vda`。)*
 - **`/dev/vda` CoW 覆盖层**：在 `Load Disk…` 模式下所有修改均写入 IndexedDB，可点击 **`Clear CoW`** 清空。
 
 ### 4. 联网与 HTTPS
@@ -119,7 +121,7 @@ ip link set eth0 up && udhcpc -i eth0
 ip link set eth0 up && udhcpc -i eth0
 wget -qO- https://amm2034567.github.io/rvemu/alpine-desktop.sh | sh
 ```
-脚本也会同步保存离线启动器到 `/mnt/vdb/start-desktop.sh`；**以后刷新页面重启后无需联网、无需中继，直接 1 行命令离线秒起桌面**：
+脚本也会同步保存离线启动器到 `/mnt/vdb/start-desktop.sh`；**以后刷新页面重启后无需联网、无需中继，直接 1 行命令离线恢复桌面**（因每次重启需从 `/mnt/vdb/apk-cache` 将 96 个包重装到 tmpfs，实测约 **3.5 分钟**进入 JWM）：
 ```sh
 mkdir -p /mnt/vdb && mount /dev/vdb /mnt/vdb && sh /mnt/vdb/start-desktop.sh
 ```

@@ -31,8 +31,8 @@
 
 ### 1. 存储与持久化
 - [x] **Alpine 持久化桌面 / 一键脚本**（方案 A，`web/alpine-desktop.sh` 已随 GitHub Pages 部署）
-  - [x] 首次联网自动格式化 `/dev/vdb`（ext4），将 `.apk` 包缓存、`APKINDEX`、签名密钥、`xorg.conf`、`.xinitrc` 存入 `/mnt/vdb` 并生成 `/mnt/vdb/start-desktop.sh`
-  - [x] 后续刷新页面重启后，无需联网/中继，挂载 `/dev/vdb` 运行 `sh /mnt/vdb/start-desktop.sh` 即可离线秒起 Xorg + JWM + `xterm`
+  - [x] 首次联网自动格式化 `/dev/vdb`（ext4，含 `sync` 防 `EINVAL`），将 `.apk` 包缓存、`APKINDEX`、签名密钥、`xorg.conf`、`.xinitrc` 存入 `/mnt/vdb` 并生成 `/mnt/vdb/start-desktop.sh`
+  - [x] 后续刷新页面重启后，无需联网/中继，挂载 `/dev/vdb` 运行 `sh /mnt/vdb/start-desktop.sh` 即可离线恢复 Xorg + JWM + `xterm`（实测约 **3.5 min** 重装 96 个包到 tmpfs；非“秒起”）
   - [ ] 后续可选：方案 B（直接安装到 `/dev/vdb` ext4 根盘，或制作现成桌面镜像通过 `Import…` 导入）
 - [x] **虚拟盘 UI 增强**
   - [x] `vdisk-select` 增加 `512 MiB` / `1 GiB` 选项（并记住上次选择）
@@ -57,8 +57,14 @@
 - [x] **消除开机 CRNG 熵饥饿导致的 HTTPS/TLS 与 `fontconfig` 阻塞**：在 `web/dtb.js` `/chosen` 节点注入 64 字节真随机 `rng-seed`（`crypto.getRandomValues`），实测 Alpine `random: crng init done` 从 **`260.8s`** 降至 **`0.000000s`**，`wget https://...` 开机即下 **`4.29s`**（`rv64emu.wasm` 零膨胀）；顺带验证 `web/alpine-desktop.sh` 离线重启（`96/96` 包零报错）
 
 ### 4. 更多发行版 & 系统特性
+- [x] **Arch Linux RISC-V (`2026.08.27`, 1.3 GiB ISO) 突破至 `systemd`**：
+  - 修复 `web/iso.js` 递归扫 `/arch` 目录（自动发现 `/arch/boot/riscv64/vmlinuz-linux` + `initramfs-linux.img`）及 `bootIsoFile` 1024 MiB 自动扩容
+  - 修复 `src/rv64/rv64_sbi.c` `SBI_EXT_IPI` / `SBI_EXT_SEND_IPI_LEGACY` 单核 self-IPI（`RV64_MIP_SSIP`），彻底消除 Linux 7.0 `__synchronize_srcu` 死锁（`udevadm`/`fsnotify`）
+  - 浏览器端实测挂载 `airootfs.sfs` 并进入 `Welcome to Arch Linux!`（`systemd` + `journald` + `networkd` 全绿，峰值 **162.7 MIPS**）；待优化 `ttyS0` 超时与 `ldconfig`/时间同步等待
+- [ ] **Debian 13 (trixie) `d-i` 键盘选择后卡在蓝屏**（`RUNNING` 128–161 MIPS，Net ON/OFF 均复现，非 SRCU 死锁；待切 `2 shell` 抓 `ps`/dmesg 排查）
+- [ ] **Ubuntu 24.04 initramfs**：已确认 `busybox wget -T 20` 崩溃为上游 `OPTION_INT` 空指针 Bug（非 rvemu 问题）；`Boot Custom` 仅挂 `vdb` 时 guest 内显示为 `/dev/vda`
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**
-- [ ] 尝试 **OpenWrt / Fedora / Arch** `riscv64`
+- [ ] 尝试 **OpenWrt**（官方无 `riscv64/generic`，需源码/ImageBuilder 构建；用户态已确认 RV64GC）/ **Fedora**（F45 仅 `.raw.xz`，需预解压 + 提取内核/initrd）
 - [ ] 终端支持固定行列 / 自动换行模式（优化 Debian `d-i` 等 80×24 全屏 TUI 排版）
 - [ ] 完善独立 **OpenSBI** BIOS 引导链路与回归测试
 

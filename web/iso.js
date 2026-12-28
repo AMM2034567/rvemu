@@ -137,7 +137,7 @@
         const full = `${prefix}/${e.name}`;
         out.push({ ...e, path: full });
         const lowPre = prefix.toLowerCase();
-        if (e.isDir && depth < 3 && (prefix === "" || lowPre.startsWith("/boot") || lowPre.startsWith("/install"))) {
+        if (e.isDir && depth < 3 && (prefix === "" || lowPre.startsWith("/boot") || lowPre.startsWith("/install") || lowPre.startsWith("/arch"))) {
           out.push(...listRecursive(e.lba, e.size, full, depth + 1));
         }
       }
@@ -180,7 +180,7 @@
         const full = `${prefix}/${e.name}`;
         out.push({ ...e, path: full });
         const lowPre = prefix.toLowerCase();
-        if (e.isDir && depth < 3 && (prefix === "" || lowPre.startsWith("/boot") || lowPre.startsWith("/install"))) {
+        if (e.isDir && depth < 3 && (prefix === "" || lowPre.startsWith("/boot") || lowPre.startsWith("/install") || lowPre.startsWith("/arch"))) {
           out.push(...(await listRecursive(e.lba, e.size, full, depth + 1)));
         }
       }

@@ -53,6 +53,8 @@ void rv64_sbi_handle_ecall(rv64_state_t *cpu) {
         cpu->mip &= ~RV64_MIP_SSIP;
         break;
     case SBI_EXT_SEND_IPI_LEGACY:
+        cpu->mip |= RV64_MIP_SSIP;
+        cpu->wfi = false;
         break;
     case SBI_EXT_SFENCE_VMA_LEG:
         rv64_tlb_flush_all(cpu);
@@ -106,6 +108,16 @@ void rv64_sbi_handle_ecall(rv64_state_t *cpu) {
 
     /* IPI Extension (single hart) */
     case SBI_EXT_IPI:
+        if (fid == 0) {
+            uint64_t mask = a0;
+            uint64_t base = cpu->regs[11]; /* a1 */
+            if (base == (uint64_t)-1ll || (base == 0ull && (mask & 1ull))) {
+                cpu->mip |= RV64_MIP_SSIP;
+                cpu->wfi = false;
+            }
+        } else {
+            err = SBI_ERR_NOT_SUPPORTED;
+        }
         break;
 
     /* Remote Fence Extension (single hart) */
