@@ -49,7 +49,7 @@
   - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`
 - [ ] **Framebuffer 体验优化**：支持分辨率切换（如 `640×480` / `800×600` / `1024×768`）与全屏按钮
 - [ ] **GUI Phase 3 评估**：`virtio-gpu` 2D（已确认 Alpine 7.3.9 内核带 `CONFIG_DRM_VIRTIO_GPU=m`）
-- [ ] 排查 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（`keydown` + `input` 边界处理）
+- [x] 修复 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（为 `keydown` → 同窗口 `input` 增加 50ms 精确去重，兼容手机软键盘/IME/连击与 `Enter`/`Backspace`）
 - [ ] Canvas 输入增强：检查 `Shift`/组合键与手机触摸拖拽体验
 
 ### 3. 网络体验

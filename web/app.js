@@ -1227,6 +1227,25 @@ async function handleFile(file, kind) {
 
 const TERM_SENTINEL = " ";
 let isComposing = false;
+let lastKeydownSent = null; // Deduplicates synthetic input events fired immediately after keydown
+
+function markKeydownSent(kind, data) {
+  lastKeydownSent = { kind, data, ts: performance.now() };
+}
+
+function consumeDuplicateInput(kind, data) {
+  if (!lastKeydownSent) return false;
+  const age = performance.now() - lastKeydownSent.ts;
+  const matched = age >= 0 && age <= 50 &&
+    lastKeydownSent.kind === kind &&
+    lastKeydownSent.data === data;
+  if (matched) {
+    lastKeydownSent = null;
+    return true;
+  }
+  if (age > 50) lastKeydownSent = null;
+  return false;
+}
 
 function resetTermInput() {
   termInput.value = TERM_SENTINEL;
@@ -1392,39 +1411,48 @@ document.addEventListener("keydown", (ev) => {
   switch (ev.key) {
     case "Enter":
       ev.preventDefault();
+      markKeydownSent("enter", "\r");
       sendRxBytes([13]);
       break;
     case "Backspace":
       ev.preventDefault();
+      markKeydownSent("backspace", "\x7f");
       sendRxBytes([127]);
       break;
     case "Tab":
       ev.preventDefault();
+      lastKeydownSent = null;
       sendRxBytes([9]);
       break;
     case "Escape":
       ev.preventDefault();
+      lastKeydownSent = null;
       sendRxBytes([27]);
       break;
     case "ArrowUp":
       ev.preventDefault();
+      lastKeydownSent = null;
       sendRxBytes([27, 91, 65]);
       break;
     case "ArrowDown":
       ev.preventDefault();
+      lastKeydownSent = null;
       sendRxBytes([27, 91, 66]);
       break;
     case "ArrowRight":
       ev.preventDefault();
+      lastKeydownSent = null;
       sendRxBytes([27, 91, 67]);
       break;
     case "ArrowLeft":
       ev.preventDefault();
+      lastKeydownSent = null;
       sendRxBytes([27, 91, 68]);
       break;
     default:
       if (ev.key && ev.key.length === 1) {
         ev.preventDefault();
+        markKeydownSent("text", ev.key);
         sendRxText(ev.key);
       }
       break;
@@ -1433,10 +1461,12 @@ document.addEventListener("keydown", (ev) => {
 
 termInput.addEventListener("compositionstart", () => {
   isComposing = true;
+  lastKeydownSent = null;
 });
 
 termInput.addEventListener("compositionend", (ev) => {
   isComposing = false;
+  lastKeydownSent = null;
   const committed = (typeof ev.data === "string" && ev.data.length > 0)
     ? ev.data
     : stripSentinel(termInput.value);
@@ -1453,12 +1483,16 @@ termInput.addEventListener("input", (ev) => {
   }
   if (inputType === "insertLineBreak" || inputType === "insertParagraph") {
     resetTermInput();
-    sendRxBytes([13]);
+    if (!consumeDuplicateInput("enter", "\r")) {
+      sendRxBytes([13]);
+    }
     return;
   }
   if (inputType === "deleteContentBackward") {
     resetTermInput();
-    sendRxBytes([127]);
+    if (!consumeDuplicateInput("backspace", "\x7f")) {
+      sendRxBytes([127]);
+    }
     return;
   }
   if (isComposing) return;
@@ -1467,17 +1501,20 @@ termInput.addEventListener("input", (ev) => {
   if (val === "") {
     // Fallback for older mobile WebViews that omit inputType on Backspace
     resetTermInput();
-    sendRxBytes([127]);
+    if (!consumeDuplicateInput("backspace", "\x7f")) {
+      sendRxBytes([127]);
+    }
     return;
   }
   const text = stripSentinel(val);
   resetTermInput();
-  if (text) {
+  if (text && !consumeDuplicateInput("text", text)) {
     sendRxText(text);
   }
 });
 
 termInput.addEventListener("paste", (ev) => {
+  lastKeydownSent = null;
   const txt = ev.clipboardData && ev.clipboardData.getData("text");
   if (txt) {
     ev.preventDefault();
