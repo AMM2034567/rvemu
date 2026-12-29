@@ -50,7 +50,7 @@
 - [ ] **Framebuffer 体验优化**：支持分辨率切换（如 `640×480` / `800×600` / `1024×768`）与全屏按钮
 - [ ] **GUI Phase 3 评估**：`virtio-gpu` 2D（已确认 Alpine 7.3.9 内核带 `CONFIG_DRM_VIRTIO_GPU=m`）
 - [x] 修复 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（为 `keydown` → 同窗口 `input` 增加 50ms 精确去重，兼容手机软键盘/IME/连击与 `Enter`/`Backspace`）
-- [x] 修复从 `FB` 点击 `Term`（`#view-term`）切回终端后丢焦点导致打字无响应的问题（点击后调用 `focusTerminal()`）
+- [x] 修复从 `FB` 点击 `Term`（`#view-term`）切回终端后丢焦点导致打字无响应的问题（点击后调用 `focusTerminal()`，已实测 `activeElement.id === "term-input"`）
 - [ ] Canvas 输入增强：检查 `Shift`/组合键与手机触摸拖拽体验
 
 ### 3. 网络体验
@@ -69,7 +69,7 @@
 - [ ] **带界面 Chrome 人工确认大导出**：Alpine `1 GiB` `vdb` `mkfs.ext4` + `sync` + `mount` + `Reset` 已零 `EINVAL` 通过；headless 中已确认 Worker Blob 与 `60s` URL 定时器生效，但 Chromium 无头原生下载会在 ~93–95 MiB 处 cancel，需带界面 Chrome 手动确认完整落盘
 - [x] **Debian 13 (trixie) `d-i` 键盘选择后蓝屏排查完成**（已确认系 `ethdetect` + `hw-detect` 连续两次静默 `depmod -a` 解压 578 个 `.ko.xz` 耗时所致，非死循环或 Bug；Round 2 实测 **346.0s** 后自动恢复进 `Detecting network hardware 0%`，切 `Ctrl+A 2` 可进 BusyBox shell）
 - [ ] **Ubuntu 24.04 initramfs**：Round 2 已确认配置 `/etc/resolv.conf` 后不传 `-T 20` 的 `wget` 正常通过（`WGET_RC=0`，`1.016s`，`577 B`），彻底坐实 `-T 20` 崩溃为上游 BusyBox `OPTION_INT` 空指针 Bug；`Boot Custom` 仅挂 `vdb` 时 guest 内显示为 `/dev/vda`
-- [ ] **Chimera Linux `riscv64`（可选）**：Round 2 确认官方 `LIVE-20261103-base.iso`（`1099.4 MiB`）用户态为纯 **RV64GC**（无 RVA23）；目前卡在 `web/iso.js` 未扫描 `/live` 且不支持 `/live/vmlinux`（MZ PE/COFF `0x5064`）内核格式
+- [x] **Chimera Linux `riscv64`（`LIVE-20261103-base.iso`, `1099.4 MiB`, `Linux 7.3.1-0-generic`）**：零 C/Wasm 改动，确认 `/live/vmlinux` 为带 `CONFIG_EFI_STUB=y` 的标准 raw RISC-V `Image`；在 `web/iso.js` 补上 `/live` 递归与 `/vmlinux` 匹配后，真实 Chromium 内 **~204–206s**（17.18B 指令，峰值 **127.8 MIPS**）挂载 `filesystem.erofs` 并完成 `dinit` + `udevd` + `dbus` + `networkmanager` + `polkitd` + `elogind` 启动，双屏（`ttyS0` + `tty1`）直达 `chimera login:`（零 console 报错）
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**
 - [ ] 尝试 **OpenWrt**（官方无 `riscv64/generic`，需源码/ImageBuilder 构建；用户态已确认 RV64GC）/ **Fedora**（F45 仅 `.raw.xz`，需预解压 + 提取内核/initrd）；*Void 官方 `live/current` 暂无 `riscv64` 镜像*
 - [ ] 终端支持固定行列 / 自动换行模式（优化 Debian `d-i` 等 80×24 全屏 TUI 排版）

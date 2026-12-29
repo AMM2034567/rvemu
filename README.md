@@ -15,10 +15,11 @@
 | **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，直达 `casper` 提示符；配 DNS 后 `wget`（不加 `-T`）正常下载（`-T` 崩溃系上游 BusyBox 空指针） |
 | **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（581 MiB，懒加载 + ELF64 扁平化） | ✅ 浏览器端实测通过：惰性 FPU、`goldfish_rtc0`、`vtblk0/1`、`vtnet0`（DHCP + HTTPS `fetch` + `drill`），`Welcome to FreeBSD!`（峰值 **166.3 MIPS**） |
 | **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ✅ 纯 UI `Extra bootargs` 填 `init=/bin/bash` 后 **~87–110s** 直达 `[root@archlinux /]#`（峰值 **165.9 MIPS**，`vdb`、`dhcpcd`、HTTPS `curl`、`Reset` 参数保留均通过）；默认 `systemd` 已进 `Basic System`（单核下重服务超时未达 getty） |
+| **Chimera Linux** | `riscv64` / `Linux 7.3.1-0-generic` | `Boot ISO…`（1.07 GiB，懒加载） | ✅ `dinit` + `musl` + `erofs` + `systemd-udevd` + `dbus` + `networkmanager` + `polkitd` + `elogind` 全 `[ OK ]`，**~205s** 双屏（`ttyS0` + `tty1`）直达 `chimera login:`（峰值 **127.8 MIPS**，零 C/Wasm 改动） |
 | **Ubuntu 26.04 LTS (resolute)** | `riscv64` / `Linux 7.0.0-30-generic` | `Load Image…` + `Load Initrd…`（`EFI zboot-zstd`） | ⚠️ 内核完整启动至 `Run /init`（`SBI_EXT_IPI` 已修 `earlycon` `__synchronize_srcu` 死锁，**52.3s**）；用户态 `ld.so` 强制要求 **RVA23**（`Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0`），超出 RV64GC 范围 |
 | **Built-in Demo ROM** | `RV32IMA` bare-metal | 默认自动启动 | ✅ `help`/`uname`/`info`/`fib`/`bench`（手机端亦可跑 **43.3 MIPS**） |
 
-> 注：以上均在本地 `rv64emu.wasm` / `rv64emu.exe` 实测；Wasm 微基准 **110+ MIPS**，实机 Alpine 启动冷引导约 **56s**。另已确认 **Chimera Linux `riscv64`** 用户态为纯 RV64GC，待 `web/iso.js` 补上 `/live/vmlinux`（MZ PE/COFF）解析后即可测试。
+> 注：以上均在本地 `rv64emu.wasm` / `rv64emu.exe` 实测；Wasm 微基准 **110+ MIPS**，实机 Alpine 启动冷引导约 **56s**。
 
 ## 目录结构
 
@@ -81,7 +82,7 @@ TODO.md                    # 后续计划清单
 
 ### 1. 直接引导 `.iso`
 切到 **`RV64GC`**，点击 **`Boot ISO…`**（或直接把 `.iso` 拖进页面）：
-- **Alpine / Debian**：自动识别内核、initrd 与 `grub.cfg` / `extlinux.conf`，使用原生 `DecompressionStream("gzip")` 预解压，并按扇区懒加载 ISO 到 `/dev/vda`。
+- **Alpine / Debian / Arch / Chimera**：自动识别 `/boot`、`/install`、`/arch`、`/live` 下的内核（含 `vmlinux`）、initrd 与 `grub.cfg` / `extlinux.conf`，使用原生 `DecompressionStream("gzip")` 预解压，并按扇区懒加载 ISO 到 `/dev/vda`。
 - **FreeBSD 15.2**：自动识别 `/boot/kernel/kernel` 并扁平化 ELF64 `PT_LOAD` 段（62.4 MiB → 11.4 MiB）；到达 `mountroot>` 后输入：
   ```sh
   cd9660:/dev/vtbd0
