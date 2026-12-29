@@ -4,7 +4,7 @@
 
 - **在线体验**：https://amm2034567.github.io/rvemu/
 - **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
-- **`web/rv64emu.wasm`**：**50.6 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
+- **`web/rv64emu.wasm`**：**50.8 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + 双 `virtio-input`）
 
 ## 已实测跑通的系统
 
@@ -75,7 +75,7 @@ TODO.md                    # 后续计划清单
 | `virtio-net` | `0x10003000` | `3` | `eth0`（`10.0.2.15/24`，网关 `10.0.2.2`，DNS `10.0.2.3`） |
 | `virtio-input` #0 | `0x10004000` | `4` | `rv64emu Keyboard`（`EV_KEY` `1..127`） |
 | `virtio-input` #1 | `0x10005000` | `5` | `rv64emu Tablet`（`ABS_X/Y` `0..32767` + 按键 + 滚轮） |
-| `simple-framebuffer` | `0x40000000` | — | 800×600 `a8r8g8b8` 独立 2 MiB 显存 |
+| `simple-framebuffer` | `0x40000000` | — | `640×480` / `800×600` / `1024×768` / `1280×720` `a8r8g8b8` 独立 4 MiB 显存（支持全屏） |
 | RAM | `0x80000000` | — | 支持 `16` ~ `1024 MiB`（按镜像自动扩容） |
 
 ## 快速上手（浏览器端）

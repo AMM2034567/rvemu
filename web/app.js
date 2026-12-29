@@ -4,10 +4,12 @@ const workspaceEl = document.getElementById("workspace");
 const fbWrap = document.getElementById("fb-wrap");
 const fbCanvas = document.getElementById("fb-canvas");
 const fbCtx = fbCanvas ? fbCanvas.getContext("2d") : null;
+const fbResSelect = document.getElementById("fb-res-select");
 const viewGroup = document.getElementById("view-group");
 const viewTermBtn = document.getElementById("view-term");
 const viewFbBtn = document.getElementById("view-fb");
 const viewSplitBtn = document.getElementById("view-split");
+const btnFbFullscreen = document.getElementById("btn-fb-fullscreen");
 const fbDot = document.getElementById("fb-dot");
 const termWrap = document.getElementById("terminal-wrap");
 const termEl = document.getElementById("terminal");
@@ -52,15 +54,27 @@ const fileImportVdbInput = document.getElementById("file-import-vdb");
 const btnWipeVdb = document.getElementById("btn-wipe-vdb");
 
 const VALID_VDB_SIZES = ["0", "64", "128", "256", "512", "1024"];
+const VALID_FB_MODES = ["640x480", "800x600", "1024x768", "1280x720"];
 
 try {
   const savedVdb = localStorage.getItem("rvemu-vdb-mb");
   if (savedVdb !== null && VALID_VDB_SIZES.includes(savedVdb)) {
     vdiskSelect.value = savedVdb;
   }
+  const savedFbRes = localStorage.getItem("rvemu-fb-res");
+  if (fbResSelect && savedFbRes && VALID_FB_MODES.includes(savedFbRes)) {
+    fbResSelect.value = savedFbRes;
+  }
   const savedRelay = localStorage.getItem("rvemu-net-relay");
   if (savedRelay) netRelayUrlInput.value = savedRelay;
 } catch {}
+
+function getSelectedFbMode() {
+  const val = fbResSelect ? fbResSelect.value : "800x600";
+  const m = val.match(/^(\d+)x(\d+)$/);
+  if (!m) return { width: 800, height: 600 };
+  return { width: parseInt(m[1], 10), height: parseInt(m[2], 10) };
+}
 
 const encoder = new TextEncoder();
 
@@ -641,7 +655,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=16");
+const worker = new Worker("worker.js?v=17");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -683,6 +697,7 @@ function renderFbFrame(width, height, buf) {
   if (fbCanvas.width !== width || fbCanvas.height !== height || !fbImageData) {
     fbCanvas.width = width;
     fbCanvas.height = height;
+    fbCanvas.style.aspectRatio = `${width} / ${height}`;
     fbImageData = fbCtx.createImageData(width, height);
   }
   const src = new Uint8Array(buf);
@@ -722,13 +737,14 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "50.6 KB C→Wasm · dcache + blk + net + fb + input + rtc"
+    ? "50.8 KB C→Wasm · dcache + blk + net + fb + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
   btnClearCow.classList.toggle("hidden", !is64);
   netGroup.classList.toggle("hidden", !is64);
+  if (fbResSelect) fbResSelect.classList.toggle("hidden", !is64);
   viewGroup.classList.toggle("hidden", !is64);
   vdbGroup.classList.toggle("hidden", !is64);
   if (bootargsInput) bootargsInput.classList.toggle("hidden", !is64);
@@ -963,6 +979,7 @@ async function bootCustom() {
     ? imgU8.buffer
     : imgU8.slice(0).buffer;
   const vdbMb = selectedArch === "rv64" ? (parseInt(vdiskSelect.value, 10) || 0) : 0;
+  const { width: fbWidth, height: fbHeight } = getSelectedFbMode();
   const biosCopy = (selectedArch === "rv64" && customBios) ? customBios.slice(0) : null;
   const diskCopy = (selectedArch === "rv64" && customDisk) ? customDisk.slice(0) : null;
 
@@ -988,8 +1005,8 @@ async function bootCustom() {
       enableInput: true,
       enableRtc: true,
       rngSeed: makeRngSeed(),
-      fbWidth: 800,
-      fbHeight: 600,
+      fbWidth,
+      fbHeight,
     });
     dtbCopy = autoDtb.buffer.byteLength === autoDtb.byteLength
       ? autoDtb.buffer
@@ -1032,6 +1049,8 @@ async function bootCustom() {
     vdbMb,
     clearDisk: !diskCopy,
     ramMb,
+    fbWidth,
+    fbHeight,
   }, transfers);
   focusTerminal();
 }
@@ -1126,6 +1145,7 @@ async function bootIsoFile(file) {
     }
 
     const vdbMb = parseInt(vdiskSelect.value, 10) || 0;
+    const { width: fbWidth, height: fbHeight } = getSelectedFbMode();
     const dtbBytes = rvemuDtb.buildRv64VirtDtb({
       ramMb: effectiveRamMb,
       isa: "rv64imafdc",
@@ -1138,8 +1158,8 @@ async function bootIsoFile(file) {
       enableInput: true,
       enableRtc: true,
       rngSeed: makeRngSeed(),
-      fbWidth: 800,
-      fbHeight: 600,
+      fbWidth,
+      fbHeight,
     });
 
     setFileBannerParts(
@@ -1190,6 +1210,8 @@ async function bootIsoFile(file) {
         vdbMb,
         clearDisk: false,
         ramMb: effectiveRamMb,
+        fbWidth,
+        fbHeight,
       },
       transfers
     );
@@ -1561,6 +1583,42 @@ viewTermBtn.addEventListener("click", () => {
 });
 viewFbBtn.addEventListener("click", () => setViewMode("fb"));
 viewSplitBtn.addEventListener("click", () => setViewMode("split"));
+if (fbResSelect) {
+  fbResSelect.addEventListener("change", () => {
+    const { width, height } = getSelectedFbMode();
+    try { localStorage.setItem("rvemu-fb-res", `${width}x${height}`); } catch {}
+    if (selectedArch === "rv64") {
+      writeTerminal(`\r\n\x1b[36m[fb] Resolution set to ${width}×${height} (takes effect on next Boot)\x1b[0m\r\n`);
+    }
+  });
+}
+if (btnFbFullscreen && fbWrap) {
+  const getFsElement = () => document.fullscreenElement || document.webkitFullscreenElement || null;
+  const syncFsUi = () => {
+    const isFs = getFsElement() === fbWrap;
+    btnFbFullscreen.classList.toggle("active", isFs);
+    btnFbFullscreen.title = isFs ? "Exit fullscreen" : "Fullscreen framebuffer";
+    if (isFs && fbCanvas) {
+      fbCanvas.focus({ preventScroll: true });
+    } else if (!isFs && viewMode === "term") {
+      focusTerminal();
+    }
+  };
+  btnFbFullscreen.addEventListener("click", () => {
+    if (getFsElement() === fbWrap) {
+      const exit = document.exitFullscreen || document.webkitExitFullscreen;
+      if (exit) Promise.resolve(exit.call(document)).catch(() => {});
+      return;
+    }
+    if (viewMode === "term") {
+      setViewMode("fb");
+    }
+    const req = fbWrap.requestFullscreen || fbWrap.webkitRequestFullscreen;
+    if (req) Promise.resolve(req.call(fbWrap)).catch(() => {});
+  });
+  document.addEventListener("fullscreenchange", syncFsUi);
+  document.addEventListener("webkitfullscreenchange", syncFsUi);
+}
 vdiskSelect.addEventListener("change", () => {
   try { localStorage.setItem("rvemu-vdb-mb", vdiskSelect.value); } catch {}
   lastVdbDirty = -1;

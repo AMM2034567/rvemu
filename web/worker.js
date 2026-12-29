@@ -20,6 +20,8 @@ let wasm32 = null;
 let wasm64 = null;
 let wasm = null;
 
+let savedFbWidth = 800;
+let savedFbHeight = 600;
 let running = false;
 let runToken = 0;
 let loopTimer = null;
@@ -792,7 +794,7 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=15");
+      const resp = await fetch("rv64emu.wasm?v=16");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -914,6 +916,9 @@ function loadAndReset() {
     if (vnet) vnet.reset();
     if (wasm.emu_net_attach) {
       wasm.emu_net_attach(vnet ? 1 : 0);
+    }
+    if (wasm.emu_fb_set_mode) {
+      wasm.emu_fb_set_mode(savedFbWidth, savedFbHeight);
     }
     if (wasm.emu_input_attach) {
       wasm.emu_input_attach(1);
@@ -1047,6 +1052,8 @@ self.onmessage = async (ev) => {
       savedInitrd = msg.initrd ? new Uint8Array(msg.initrd) : null;
       savedInitrdAddr = msg.initrdAddr || 0;
       savedRamMb = msg.ramMb || (arch === "rv64" ? 128 : 64);
+      savedFbWidth = msg.fbWidth || 800;
+      savedFbHeight = msg.fbHeight || 600;
 
       if (msg.diskFile) {
         if (typeof FileReaderSync === "undefined") {

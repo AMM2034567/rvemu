@@ -31,7 +31,7 @@ extern "C" {
 #define RV64_FB_BASE           0x40000000ull
 #define RV64_FB_DEFAULT_W      800u
 #define RV64_FB_DEFAULT_H      600u
-#define RV64_FB_SIZE           0x00200000ull /* 2 MiB (covers 800x600x4 = 1,920,000 B) */
+#define RV64_FB_SIZE           0x00400000ull /* 4 MiB (covers up to 1280x720x4 / 1024x768x4) */
 #define RV64_RAM_BASE          0x80000000ull
 
 /* PLIC interrupt source IDs */

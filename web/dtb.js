@@ -150,7 +150,7 @@
       f.propEmpty("ranges");
       f.beginNode("framebuffer@40000000");
       f.propStr("compatible", "simple-framebuffer");
-      f.propU32("reg", 0, 0x40000000, 0, 0x00200000);
+      f.propU32("reg", 0, 0x40000000, 0, 0x00400000);
       f.propU32("width", fbWidth);
       f.propU32("height", fbHeight);
       f.propU32("stride", fbWidth * 4);

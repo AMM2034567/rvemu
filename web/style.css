@@ -160,6 +160,17 @@ html, body {
   background: linear-gradient(135deg, #38bdf8, #34d399);
 }
 
+.seg-icon {
+  padding: 4px 8px;
+  font-size: 13px;
+  line-height: 1;
+}
+
+.select-compact {
+  padding: 6px 8px;
+  font-size: 12px;
+}
+
 .btn, .select {
   appearance: none;
   font-family: inherit;
@@ -318,6 +329,26 @@ html, body {
 .fb-wrap:focus-within {
   border-color: var(--accent);
   box-shadow: 0 0 0 2px rgba(56, 189, 248, 0.2), 0 16px 40px rgba(0, 0, 0, 0.45);
+}
+
+.fb-wrap:fullscreen,
+.fb-wrap:-webkit-full-screen {
+  width: 100vw;
+  height: 100vh;
+  padding: 0;
+  border: 0;
+  border-radius: 0;
+  background: #000;
+  box-shadow: none;
+}
+
+.fb-wrap:fullscreen .fb-canvas,
+.fb-wrap:-webkit-full-screen .fb-canvas {
+  border-radius: 0;
+  max-width: 100%;
+  max-height: 100%;
+  width: auto;
+  height: auto;
 }
 
 .fb-canvas {

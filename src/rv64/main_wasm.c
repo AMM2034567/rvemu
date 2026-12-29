@@ -129,6 +129,17 @@ uint32_t emu_fb_height(void) { return g_cpu.fb_height; }
 WASM_EXPORT("emu_fb_stride")
 uint32_t emu_fb_stride(void) { return g_cpu.fb_width * 4u; }
 
+WASM_EXPORT("emu_fb_set_mode")
+void emu_fb_set_mode(uint32_t width, uint32_t height) {
+    if (!g_fb) return;
+    uint64_t need = (uint64_t)width * (uint64_t)height * 4ull;
+    if (width == 0 || height == 0 || need > RV64_FB_SIZE) return;
+    g_cpu.fb_width = width;
+    g_cpu.fb_height = height;
+    rv64_memzero(g_fb, (size_t)RV64_FB_SIZE);
+    g_cpu.fb_dirty = true;
+}
+
 WASM_EXPORT("emu_fb_take_dirty")
 int emu_fb_take_dirty(void) {
     if (!g_cpu.fb_dirty) return 0;

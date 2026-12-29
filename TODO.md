@@ -47,7 +47,7 @@
   - **不要**在串口里跑 `udevadm settle`（可能卡在内核等待），用 `udevadm trigger --action=add --subsystem-match=input` 即可
   - 必装 **`font-dejavu`**（JWM 默认主题依赖 `Sans-12:bold`）
   - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`
-- [ ] **Framebuffer 体验优化**：支持分辨率切换（如 `640×480` / `800×600` / `1024×768`）与全屏按钮
+- [x] **Framebuffer 体验优化**：支持分辨率切换（`640×480` / `800×600` / `1024×768` / `1280×720`，`localStorage` 记忆，显存扩至 4 MiB，`emu_fb_set_mode` 边界校验）与全屏按钮（`⛶`，`#fb-wrap:fullscreen` 保持等比与 1:1 绝对坐标鼠标映射）；实测 Alpine `1024×768` (`stride=4096`) + 全屏进出均通过，`web/rv64emu.wasm` **50.8 KB**
 - [ ] **GUI Phase 3 评估**：`virtio-gpu` 2D（已确认 Alpine 7.3.9 内核带 `CONFIG_DRM_VIRTIO_GPU=m`）
 - [x] 修复 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（为 `keydown` → 同窗口 `input` 增加 50ms 精确去重，兼容手机软键盘/IME/连击与 `Enter`/`Backspace`）
 - [x] 修复从 `FB` 点击 `Term`（`#view-term`）切回终端后丢焦点导致打字无响应的问题（点击后调用 `focusTerminal()`，已实测 `activeElement.id === "term-input"`）

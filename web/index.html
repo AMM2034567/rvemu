@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rvemu — RISC-V (RV32IMA / RV64GC) in the Browser</title>
-  <link rel="stylesheet" href="style.css?v=15" />
+  <link rel="stylesheet" href="style.css?v=16" />
 </head>
 <body>
   <div class="app">
@@ -88,10 +88,17 @@
           <input id="net-relay-url" class="net-input" type="text" value="ws://127.0.0.1:8787" spellcheck="false" aria-label="WebSocket network relay URL" title="Run: rvemu-net-relay.exe or node scripts/net_relay.mjs" />
           <button id="btn-net-toggle" class="btn" type="button">Net</button>
         </div>
+        <select id="fb-res-select" class="select select-compact hidden" aria-label="Framebuffer resolution" title="Simple framebuffer resolution (takes effect on next Boot)">
+          <option value="640x480">640×480</option>
+          <option value="800x600" selected>800×600</option>
+          <option value="1024x768">1024×768</option>
+          <option value="1280x720">1280×720</option>
+        </select>
         <div id="view-group" class="seg hidden" role="group" aria-label="Display view">
           <button id="view-term" class="seg-btn active" type="button">Term</button>
           <button id="view-fb" class="seg-btn" type="button">FB<span id="fb-dot" class="fb-dot hidden"></span></button>
           <button id="view-split" class="seg-btn" type="button">Split</button>
+          <button id="btn-fb-fullscreen" class="seg-btn seg-icon" type="button" aria-label="Toggle framebuffer fullscreen" title="Fullscreen framebuffer">⛶</button>
         </div>
         <button id="btn-reset" class="btn" type="button">Reset</button>
         <button id="btn-clear" class="btn" type="button">Clear</button>
@@ -119,9 +126,9 @@
   </div>
 
   <script src="fzstd.js?v=1"></script>
-  <script src="dtb.js?v=16"></script>
+  <script src="dtb.js?v=17"></script>
   <script src="iso.js?v=9"></script>
   <script src="input.js?v=12"></script>
-  <script src="app.js?v=25"></script>
+  <script src="app.js?v=26"></script>
 </body>
 </html>
