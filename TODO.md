@@ -50,6 +50,7 @@
 - [ ] **Framebuffer 体验优化**：支持分辨率切换（如 `640×480` / `800×600` / `1024×768`）与全屏按钮
 - [ ] **GUI Phase 3 评估**：`virtio-gpu` 2D（已确认 Alpine 7.3.9 内核带 `CONFIG_DRM_VIRTIO_GPU=m`）
 - [x] 修复 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（为 `keydown` → 同窗口 `input` 增加 50ms 精确去重，兼容手机软键盘/IME/连击与 `Enter`/`Backspace`）
+- [x] 修复从 `FB` 点击 `Term`（`#view-term`）切回终端后丢焦点导致打字无响应的问题（点击后调用 `focusTerminal()`）
 - [ ] Canvas 输入增强：检查 `Shift`/组合键与手机触摸拖拽体验
 
 ### 3. 网络体验
@@ -61,15 +62,16 @@
 - [x] **Arch Linux RISC-V (`2026.08.27`, 1.3 GiB ISO) 实测进 `[root@archlinux /]#`**：
   - 修复 `web/iso.js` 递归扫 `/arch` 目录及 `bootIsoFile` 1024 MiB 自动扩容
   - 修复 `src/rv64/rv64_sbi.c` `SBI_EXT_IPI` / `SBI_EXT_SEND_IPI_LEGACY` 单核 self-IPI（`RV64_MIP_SSIP`），消除 Linux 7.0 `__synchronize_srcu` 死锁
-  - `init=/bin/bash` **~87s** 直达 `[root@archlinux /]#`（`Pacman v7.1.0`、`crng 0.0s`、`goldfish_rtc0`、`/dev/fb0`、`/dev/input/event0,1`、`/dev/ttyS0`、`/dev/vda{,1,2}`、`eth0`、`827 MiB` 可用内存全认，**141.2 MIPS**）
-  - 默认 `systemd` 路径已通过 `Basic System` / `D-Bus` / `logind`（峰值 **162.7 MIPS**）；核实 `/sys/class/tty/ttyS0/iomem_base = 0x10000000`（未被 `99-systemd.rules:14` 过滤），超时系单核解释器下 `Coldplug` + `ldconfig`/`pacman-init`/`sshdgenkeys`/`polkit`/`iwd`/`time-wait-sync` 等重服务抢占耗时所致（后续可评估给 UI 加可选自定义 bootargs 输入框）
-- [ ] **Ubuntu 26.04 `earlycon` 复测**：验证 `SBI_EXT_IPI` 修复是否同样解开了此前 `unregister_console_locked → __synchronize_srcu` 死锁
-- [ ] **Alpine `htop` 配色排查**：核对串口 `TERM`、`tput colors` 与 ANSI SGR 输出，确认为何截图未见彩色条块（bold/rev 正常）
-- [ ] **带界面 Chrome 人工确认大导出**：实测 `vdb` `512 MiB` / `1 GiB` `Export` 完整下载落盘（headless 中已确认 Worker Blob 与扇区无误）
-- [x] **Debian 13 (trixie) `d-i` 键盘选择后蓝屏排查完成**（已确认系 `ethdetect` + `hw-detect` 连续两次静默 `depmod -a` 解压 578 个 `.ko.xz` 耗时所致，非死循环或 Bug；切 `Ctrl+A 2` 可进 BusyBox shell，且 `rv64emu Keyboard/Tablet` 均已识别）
-- [ ] **Ubuntu 24.04 initramfs**：已确认 `busybox wget -T 20` 崩溃为上游 `OPTION_INT` 空指针 Bug（非 rvemu 问题）；`Boot Custom` 仅挂 `vdb` 时 guest 内显示为 `/dev/vda`
+  - 已通过纯 UI `#bootargs-input`（`init=/bin/bash`）验证：**110.2s** 直达 `[root@archlinux /]#`（峰值 **165.9 MIPS**，`vdb` `512 MiB` = `1,048,576` 扇区，`dhcpcd -4 -1 -t 30 eth0` 拿 `10.0.2.15`，写入 `nameserver 10.0.2.3` 后 HTTPS `curl` 正常，`Reset` 保留参数并在 `107.3s` 再次进 root）
+  - 默认 `systemd` 路径已通过 `Basic System` / `D-Bus` / `logind`（峰值 **162.7 MIPS**）；核实 `/sys/class/tty/ttyS0/iomem_base = 0x10000000`（未被 `99-systemd.rules:14` 过滤），超时系单核解释器下 `Coldplug` + `ldconfig`/`pacman-init`/`sshdgenkeys`/`polkit`/`iwd`/`time-wait-sync` 等重服务抢占耗时所致
+- [x] **Ubuntu 26.04 `earlycon` 复测**：Round 2 已确认 `SBI_EXT_IPI` 修复同样解开了 `unregister_console_locked → __synchronize_srcu` 死锁（零 `blocked for more than 120s`，`52.26s` 达 `Run /init`，干净命中预期 RVA23 `ld.so` `sh3add` `SIGILL` `cause=2`）
+- [x] **Alpine `htop` 配色排查**：非 rvemu Bug；串口默认 `TERM=vt100` 无彩色能力，ANSI 16/256/truecolor 直出正常，运行 `TERM=xterm-256color htop` 即可显示完整配色
+- [ ] **带界面 Chrome 人工确认大导出**：Alpine `1 GiB` `vdb` `mkfs.ext4` + `sync` + `mount` + `Reset` 已零 `EINVAL` 通过；headless 中已确认 Worker Blob 与 `60s` URL 定时器生效，但 Chromium 无头原生下载会在 ~93–95 MiB 处 cancel，需带界面 Chrome 手动确认完整落盘
+- [x] **Debian 13 (trixie) `d-i` 键盘选择后蓝屏排查完成**（已确认系 `ethdetect` + `hw-detect` 连续两次静默 `depmod -a` 解压 578 个 `.ko.xz` 耗时所致，非死循环或 Bug；Round 2 实测 **346.0s** 后自动恢复进 `Detecting network hardware 0%`，切 `Ctrl+A 2` 可进 BusyBox shell）
+- [ ] **Ubuntu 24.04 initramfs**：Round 2 已确认配置 `/etc/resolv.conf` 后不传 `-T 20` 的 `wget` 正常通过（`WGET_RC=0`，`1.016s`，`577 B`），彻底坐实 `-T 20` 崩溃为上游 BusyBox `OPTION_INT` 空指针 Bug；`Boot Custom` 仅挂 `vdb` 时 guest 内显示为 `/dev/vda`
+- [ ] **Chimera Linux `riscv64`（可选）**：Round 2 确认官方 `LIVE-20261103-base.iso`（`1099.4 MiB`）用户态为纯 **RV64GC**（无 RVA23）；目前卡在 `web/iso.js` 未扫描 `/live` 且不支持 `/live/vmlinux`（MZ PE/COFF `0x5064`）内核格式
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**
-- [ ] 尝试 **OpenWrt**（官方无 `riscv64/generic`，需源码/ImageBuilder 构建；用户态已确认 RV64GC）/ **Fedora**（F45 仅 `.raw.xz`，需预解压 + 提取内核/initrd）
+- [ ] 尝试 **OpenWrt**（官方无 `riscv64/generic`，需源码/ImageBuilder 构建；用户态已确认 RV64GC）/ **Fedora**（F45 仅 `.raw.xz`，需预解压 + 提取内核/initrd）；*Void 官方 `live/current` 暂无 `riscv64` 镜像*
 - [ ] 终端支持固定行列 / 自动换行模式（优化 Debian `d-i` 等 80×24 全屏 TUI 排版）
 - [ ] 完善独立 **OpenSBI** BIOS 引导链路与回归测试
 

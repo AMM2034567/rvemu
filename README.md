@@ -11,14 +11,14 @@
 | 系统 | 架构 / 内核 | 启动方式 | 实测结果 |
 | --- | --- | --- | --- |
 | **Alpine Linux 3.25.1** | `riscv64` / `Linux 7.3.9-0-lts` | `Boot ISO…`（88.9 MiB，懒加载） | ✅ 完整 OpenRC 登录、HTTPS `apk update`/`add`、**Xorg + JWM + `xterm` 图形桌面 + 键鼠交互** |
-| **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 `d-i`（含 DEC 制表符边框，峰值 **155+ MIPS**）；选完键盘后的蓝屏系 `ethdetect`/`hw-detect` 连续执行两次静默 `depmod -a`（`liblzma` 解压 578 个 `.ko.xz`，每轮约 20B 指令） |
-| **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，浏览器内直达 `casper` 交互式 netboot 提示符，峰值 **97.0 MIPS** |
+| **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 `d-i`（含 DEC 制表符边框，峰值 **155+ MIPS**）；选完键盘后的蓝屏系两次静默 `depmod -a` 解压 578 个 `.ko.xz`，实测 **346.0s** 后自动恢复至 `Detecting network hardware` |
+| **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，直达 `casper` 提示符；配 DNS 后 `wget`（不加 `-T`）正常下载（`-T` 崩溃系上游 BusyBox 空指针） |
 | **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（581 MiB，懒加载 + ELF64 扁平化） | ✅ 浏览器端实测通过：惰性 FPU、`goldfish_rtc0`、`vtblk0/1`、`vtnet0`（DHCP + HTTPS `fetch` + `drill`），`Welcome to FreeBSD!`（峰值 **166.3 MIPS**） |
-| **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ✅ `init=/bin/bash` **~87s** 直达 `[root@archlinux /]#`（`Pacman v7.1.0`、`goldfish_rtc0`、`simpledrm`、`rv64emu Keyboard/Tablet`、`vda`、`eth0`、`crng 0.0s` 全认）；默认 `systemd` 已进 `Basic System`（峰值 **162.7 MIPS**），因 `pacman-init`/`ldconfig`/`sshdgenkeys`/`iwd`/`time-wait-sync` 及 `dev-ttyS0.device` 默认超时未达 getty |
-| **Ubuntu 26.04 LTS (resolute)** | `riscv64` / `Linux 7.0.0-30-generic` | `Load Image…` + `Load Initrd…`（`EFI zboot-zstd`） | ⚠️ 内核完整启动至 `Run /init`（`fzstd.js` + `riscv,isa-extensions`）；用户态 `ld.so` 强制要求 **RVA23**（`Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0`），超出 RV64GC 范围 |
+| **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ✅ 纯 UI `Extra bootargs` 填 `init=/bin/bash` 后 **~87–110s** 直达 `[root@archlinux /]#`（峰值 **165.9 MIPS**，`vdb`、`dhcpcd`、HTTPS `curl`、`Reset` 参数保留均通过）；默认 `systemd` 已进 `Basic System`（单核下重服务超时未达 getty） |
+| **Ubuntu 26.04 LTS (resolute)** | `riscv64` / `Linux 7.0.0-30-generic` | `Load Image…` + `Load Initrd…`（`EFI zboot-zstd`） | ⚠️ 内核完整启动至 `Run /init`（`SBI_EXT_IPI` 已修 `earlycon` `__synchronize_srcu` 死锁，**52.3s**）；用户态 `ld.so` 强制要求 **RVA23**（`Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0`），超出 RV64GC 范围 |
 | **Built-in Demo ROM** | `RV32IMA` bare-metal | 默认自动启动 | ✅ `help`/`uname`/`info`/`fib`/`bench`（手机端亦可跑 **43.3 MIPS**） |
 
-> 注：以上均在本地 `rv64emu.wasm` / `rv64emu.exe` 实测；Wasm 微基准 **110+ MIPS**，实机 Alpine 启动冷引导约 **56s**。
+> 注：以上均在本地 `rv64emu.wasm` / `rv64emu.exe` 实测；Wasm 微基准 **110+ MIPS**，实机 Alpine 启动冷引导约 **56s**。另已确认 **Chimera Linux `riscv64`** 用户态为纯 RV64GC，待 `web/iso.js` 补上 `/live/vmlinux`（MZ PE/COFF）解析后即可测试。
 
 ## 目录结构
 
@@ -87,6 +87,7 @@ TODO.md                    # 后续计划清单
   cd9660:/dev/vtbd0
   ```
 - **自定义内核参数**：在 `RV64GC` 工具栏的 **`Extra bootargs`** 输入框中填写额外参数（如 Arch 快速进 shell 填 `init=/bin/bash`，或调试填 `loglevel=8`），会在下次 `Boot ISO…` / `Boot Custom`（自动 DTB）时追加到默认 `bootargs` 末尾，留空即保持默认。
+  - *(注：在 Arch `init=/bin/bash` 或 Ubuntu initramfs 下绕过了 `systemd-resolved`，DHCP 后如需按域名 `curl`/`wget`，先执行 `rm -f /etc/resolv.conf && echo 'nameserver 10.0.2.3' > /etc/resolv.conf`。)*
 
 ### 2. 通用 `Image` + `Initrd` 启动（免手动 DTB）
 切到 **`RV64GC`**，分别加载内核（`Load Image…`）和 initrd（`Load Initrd…`，支持 `.cpio` / `.cpio.gz` / `initrd*`），直接点 **`Boot Custom`** 即可：
@@ -174,7 +175,7 @@ startx -- -keeptty
 
 ## 终端特性
 - 完整 VT100 / ANSI 转义（清屏/擦除/光标定位/增删行列/OSC 吞并）
-- 16 色 / 256 色 / 24-bit Truecolor（含 ISO-8613-6 冒号语法）
+- 16 色 / 256 色 / 24-bit Truecolor（含 ISO-8613-6 冒号语法）；串口默认 `TERM=vt100`，如需让 `htop` 等程序输出彩色请先执行 `export TERM=xterm-256color`
 - **DEC Special Graphics** 制表符映射（`ESC ( 0` / `ESC ) 0` + `SO`/`SI`），`d-i` / `htop` / `menuconfig` 边框清晰渲染
 - 手机软键盘与中文 IME 适配
 

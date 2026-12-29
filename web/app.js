@@ -1555,7 +1555,10 @@ fileIsoInput.addEventListener("change", async () => {
 
 archRv32Btn.addEventListener("click", () => setArch("rv32"));
 archRv64Btn.addEventListener("click", () => setArch("rv64"));
-viewTermBtn.addEventListener("click", () => setViewMode("term"));
+viewTermBtn.addEventListener("click", () => {
+  setViewMode("term");
+  focusTerminal();
+});
 viewFbBtn.addEventListener("click", () => setViewMode("fb"));
 viewSplitBtn.addEventListener("click", () => setViewMode("split"));
 vdiskSelect.addEventListener("change", () => {
