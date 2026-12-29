@@ -11,7 +11,7 @@
 | 系统 | 架构 / 内核 | 启动方式 | 实测结果 |
 | --- | --- | --- | --- |
 | **Alpine Linux 3.25.1** | `riscv64` / `Linux 7.3.9-0-lts` | `Boot ISO…`（88.9 MiB，懒加载） | ✅ 完整 OpenRC 登录、HTTPS `apk update`/`add`、**Xorg + JWM + `xterm` 图形桌面 + 键鼠交互** |
-| **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 Debian 安装器 TUI（含 DEC 制表符边框），峰值 **117.8 MIPS** |
+| **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 `d-i`（含 DEC 制表符边框，峰值 **155+ MIPS**）；选完键盘后的蓝屏系 `ethdetect`/`hw-detect` 连续执行两次静默 `depmod -a`（`liblzma` 解压 578 个 `.ko.xz`，每轮约 20B 指令） |
 | **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，浏览器内直达 `casper` 交互式 netboot 提示符，峰值 **97.0 MIPS** |
 | **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（581 MiB，懒加载 + ELF64 扁平化） | ✅ 浏览器端实测通过：惰性 FPU、`goldfish_rtc0`、`vtblk0/1`、`vtnet0`（DHCP + HTTPS `fetch` + `drill`），`Welcome to FreeBSD!`（峰值 **166.3 MIPS**） |
 | **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ✅ `init=/bin/bash` **~87s** 直达 `[root@archlinux /]#`（`Pacman v7.1.0`、`goldfish_rtc0`、`simpledrm`、`rv64emu Keyboard/Tablet`、`vda`、`eth0`、`crng 0.0s` 全认）；默认 `systemd` 已进 `Basic System`（峰值 **162.7 MIPS**），因 `pacman-init`/`ldconfig`/`sshdgenkeys`/`iwd`/`time-wait-sync` 及 `dev-ttyS0.device` 默认超时未达 getty |

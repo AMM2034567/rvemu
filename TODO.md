@@ -15,6 +15,7 @@
 - [x] 图形界面 Phase 2：双 `virtio-input`（键盘 + 绝对坐标数位板/鼠标），浏览器实测跑通 **Xorg + JWM + `xterm`**
 - [x] `goldfish-rtc` 实时时钟（`0x00101000`，IRQ 11），消除 `clock skew detected!` 并打通 **HTTPS / TLS**（`wget`、`apk update`）
 - [x] **Debian GNU/Linux 13 (trixie) `riscv64`** `mini.iso` 直启至安装器 TUI（修复 `CSR_SATP` WARL 过滤 `Sv57`/`Sv48` 回退 `Sv39`，并适配 `/linux` 与 `/install*` ISO 布局）
+  - [x] 已查明键盘选择后“蓝屏忙等”真相：非死循环 / 非模拟器 Bug！`ethdetect` 与 `hw-detect` 连续执行了 **2 次静默 `depmod -a >/dev/null 2>&1`**，使用 `liblzma` 扫描解压全部 **578 个 `.ko.xz`** 内核模块（首轮 ~20B 指令，次轮继续跑）
 - [x] 终端支持 **DEC Special Graphics** 制表符映射（`ESC ( 0` / `ESC ) 0` + `SO`/`SI` + `ESC c` 复位），Debian 安装器 / `htop` / `menuconfig` 边框线正常显示为 `┌─┐│└─┘`
 - [x] **Ubuntu 24.04 LTS (`noble`, `Linux 7.0.0-31-generic riscv64`)** 浏览器内无手动 DTB 直启实测通过（`Load Initrd…` + 自动 `1024 MiB RAM` + `auto-virt.dtb`，`simpledrm` + `goldfish_rtc` + `virtio_blk` + `Sv39` 全认，`14.10B` insn 到达 `casper` 交互式 netboot 提示符）
 - [x] 通用镜像启动 UI：`Load Initrd…`、`1024 MiB RAM`、自动 `auto-virt.dtb` 生成、自动解压 `gzip`/`EFI zboot-gzip` 内核与 initrd
@@ -65,7 +66,7 @@
 - [ ] **Ubuntu 26.04 `earlycon` 复测**：验证 `SBI_EXT_IPI` 修复是否同样解开了此前 `unregister_console_locked → __synchronize_srcu` 死锁
 - [ ] **Alpine `htop` 配色排查**：核对串口 `TERM`、`tput colors` 与 ANSI SGR 输出，确认为何截图未见彩色条块（bold/rev 正常）
 - [ ] **带界面 Chrome 人工确认大导出**：实测 `vdb` `512 MiB` / `1 GiB` `Export` 完整下载落盘（headless 中已确认 Worker Blob 与扇区无误）
-- [ ] **Debian 13 (trixie) `d-i` 键盘选择后卡在蓝屏**（`RUNNING` 128–161 MIPS，Net ON/OFF 均复现，非 SRCU 死锁；待切 `2 shell` 抓 `ps`/dmesg 排查）
+- [x] **Debian 13 (trixie) `d-i` 键盘选择后蓝屏排查完成**（已确认系 `ethdetect` + `hw-detect` 连续两次静默 `depmod -a` 解压 578 个 `.ko.xz` 耗时所致，非死循环或 Bug；切 `Ctrl+A 2` 可进 BusyBox shell，且 `rv64emu Keyboard/Tablet` 均已识别）
 - [ ] **Ubuntu 24.04 initramfs**：已确认 `busybox wget -T 20` 崩溃为上游 `OPTION_INT` 空指针 Bug（非 rvemu 问题）；`Boot Custom` 仅挂 `vdb` 时 guest 内显示为 `/dev/vda`
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**
 - [ ] 尝试 **OpenWrt**（官方无 `riscv64/generic`，需源码/ImageBuilder 构建；用户态已确认 RV64GC）/ **Fedora**（F45 仅 `.raw.xz`，需预解压 + 提取内核/initrd）
