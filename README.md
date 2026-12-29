@@ -86,6 +86,7 @@ TODO.md                    # 后续计划清单
   ```sh
   cd9660:/dev/vtbd0
   ```
+- **自定义内核参数**：在 `RV64GC` 工具栏的 **`Extra bootargs`** 输入框中填写额外参数（如 Arch 快速进 shell 填 `init=/bin/bash`，或调试填 `loglevel=8`），会在下次 `Boot ISO…` / `Boot Custom`（自动 DTB）时追加到默认 `bootargs` 末尾，留空即保持默认。
 
 ### 2. 通用 `Image` + `Initrd` 启动（免手动 DTB）
 切到 **`RV64GC`**，分别加载内核（`Load Image…`）和 initrd（`Load Initrd…`，支持 `.cpio` / `.cpio.gz` / `initrd*`），直接点 **`Boot Custom`** 即可：

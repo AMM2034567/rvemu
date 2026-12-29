@@ -4,7 +4,7 @@
   <meta charset="UTF-8" />
   <meta name="viewport" content="width=device-width, initial-scale=1.0" />
   <title>rvemu — RISC-V (RV32IMA / RV64GC) in the Browser</title>
-  <link rel="stylesheet" href="style.css?v=14" />
+  <link rel="stylesheet" href="style.css?v=15" />
 </head>
 <body>
   <div class="app">
@@ -79,6 +79,7 @@
           </label>
           <button id="btn-wipe-vdb" class="btn btn-compact btn-danger-ghost" type="button" title="Wipe all persisted IndexedDB sectors in /dev/vdb">Wipe vdb</button>
         </div>
+        <input id="bootargs-input" class="net-input bootargs-input hidden" type="text" placeholder="Extra bootargs (init=/bin/bash)" spellcheck="false" aria-label="Extra kernel bootargs" title="Appended to kernel bootargs on next Boot ISO / Boot Custom (leave empty for defaults)" />
         <button id="btn-boot-custom" class="btn" type="button" disabled>Boot Custom</button>
       </div>
       <div class="toolbar-group">
@@ -121,6 +122,6 @@
   <script src="dtb.js?v=16"></script>
   <script src="iso.js?v=8"></script>
   <script src="input.js?v=12"></script>
-  <script src="app.js?v=22"></script>
+  <script src="app.js?v=23"></script>
 </body>
 </html>

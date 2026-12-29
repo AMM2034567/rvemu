@@ -44,6 +44,7 @@ const fileDiskInput = document.getElementById("file-disk");
 const fileBiosInput = document.getElementById("file-bios");
 const fileIsoInput = document.getElementById("file-iso");
 const ramSelect = document.getElementById("ram-select");
+const bootargsInput = document.getElementById("bootargs-input");
 const vdbGroup = document.getElementById("vdb-group");
 const vdiskSelect = document.getElementById("vdisk-select");
 const btnExportVdb = document.getElementById("btn-export-vdb");
@@ -730,6 +731,7 @@ function setArch(nextArch) {
   netGroup.classList.toggle("hidden", !is64);
   viewGroup.classList.toggle("hidden", !is64);
   vdbGroup.classList.toggle("hidden", !is64);
+  if (bootargsInput) bootargsInput.classList.toggle("hidden", !is64);
   updateVdbControls();
   metricCowWrap.classList.toggle("hidden", !is64);
   btnDemo.classList.toggle("hidden", is64);
@@ -882,6 +884,15 @@ async function bootDemo() {
   }
 }
 
+function getExtraBootargs() {
+  return bootargsInput ? bootargsInput.value.trim().replace(/\s+/g, " ") : "";
+}
+
+function appendBootargs(base, extra) {
+  if (!extra) return base;
+  return base ? `${base} ${extra}` : extra;
+}
+
 function makeRngSeed() {
   if (typeof crypto !== "undefined" && typeof crypto.getRandomValues === "function") {
     const seed = new Uint8Array(64);
@@ -957,11 +968,13 @@ async function bootCustom() {
 
   let dtbCopy = customDtb ? customDtb.slice(0) : null;
   let dtbLabel = customDtbName;
+  const extraBootargs = getExtraBootargs();
   if (selectedArch === "rv64" && !dtbCopy && typeof rvemuDtb !== "undefined") {
     let bootargs = "console=ttyS0";
     if (diskCopy && !initrdBuf) {
       bootargs = "console=ttyS0 root=/dev/vda rw";
     }
+    bootargs = appendBootargs(bootargs, extraBootargs);
     const autoDtb = rvemuDtb.buildRv64VirtDtb({
       ramMb,
       isa: "rv64imafdc",
@@ -982,8 +995,13 @@ async function bootCustom() {
       ? autoDtb.buffer
       : autoDtb.slice(0).buffer;
     dtbLabel = `auto-virt.dtb (${bootargs})`;
-  } else if (selectedArch === "rv64" && dtbCopy && initrdBuf) {
-    writeTerminal(`\x1b[33m[boot] Using custom DTB with initrd @ 0x${initrdAddr.toString(16)}; ensure DTB declares linux,initrd-start/end.\x1b[0m\r\n`);
+  } else if (selectedArch === "rv64" && dtbCopy) {
+    if (initrdBuf) {
+      writeTerminal(`\x1b[33m[boot] Using custom DTB with initrd @ 0x${initrdAddr.toString(16)}; ensure DTB declares linux,initrd-start/end.\x1b[0m\r\n`);
+    }
+    if (extraBootargs) {
+      writeTerminal(`\x1b[33m[boot] Extra bootargs ignored when a custom DTB is loaded.\x1b[0m\r\n`);
+    }
   }
 
   const transfers = [imgCopy];
@@ -1093,6 +1111,7 @@ async function bootIsoFile(file) {
         writeTerminal(`Boot config  : ${assets.cfg.path}\r\n`);
       }
     }
+    bootargs = appendBootargs(bootargs, getExtraBootargs());
     writeTerminal(`Bootargs     : ${bootargs}\r\n`);
 
     const isoTotalBytes = unpacked.bytes.byteLength + (initrdBytes ? initrdBytes.byteLength : 0);
