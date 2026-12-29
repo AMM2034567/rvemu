@@ -57,10 +57,14 @@
 - [x] **消除开机 CRNG 熵饥饿导致的 HTTPS/TLS 与 `fontconfig` 阻塞**：在 `web/dtb.js` `/chosen` 节点注入 64 字节真随机 `rng-seed`（`crypto.getRandomValues`），实测 Alpine `random: crng init done` 从 **`260.8s`** 降至 **`0.000000s`**，`wget https://...` 开机即下 **`4.29s`**（`rv64emu.wasm` 零膨胀）；顺带验证 `web/alpine-desktop.sh` 离线重启（`96/96` 包零报错）
 
 ### 4. 更多发行版 & 系统特性
-- [x] **Arch Linux RISC-V (`2026.08.27`, 1.3 GiB ISO) 突破至 `systemd`**：
-  - 修复 `web/iso.js` 递归扫 `/arch` 目录（自动发现 `/arch/boot/riscv64/vmlinuz-linux` + `initramfs-linux.img`）及 `bootIsoFile` 1024 MiB 自动扩容
-  - 修复 `src/rv64/rv64_sbi.c` `SBI_EXT_IPI` / `SBI_EXT_SEND_IPI_LEGACY` 单核 self-IPI（`RV64_MIP_SSIP`），彻底消除 Linux 7.0 `__synchronize_srcu` 死锁（`udevadm`/`fsnotify`）
-  - 浏览器端实测挂载 `airootfs.sfs` 并进入 `Welcome to Arch Linux!`（`systemd` + `journald` + `networkd` 全绿，峰值 **162.7 MIPS**）；待优化 `ttyS0` 超时与 `ldconfig`/时间同步等待
+- [x] **Arch Linux RISC-V (`2026.08.27`, 1.3 GiB ISO) 实测进 `[root@archlinux /]#`**：
+  - 修复 `web/iso.js` 递归扫 `/arch` 目录及 `bootIsoFile` 1024 MiB 自动扩容
+  - 修复 `src/rv64/rv64_sbi.c` `SBI_EXT_IPI` / `SBI_EXT_SEND_IPI_LEGACY` 单核 self-IPI（`RV64_MIP_SSIP`），消除 Linux 7.0 `__synchronize_srcu` 死锁
+  - `init=/bin/bash` **~87s** 直达 `[root@archlinux /]#`（`Pacman v7.1.0`、`crng 0.0s`、`goldfish_rtc0`、`/dev/fb0`、`/dev/input/event0,1`、`/dev/ttyS0`、`/dev/vda{,1,2}`、`eth0`、`827 MiB` 可用内存全认，**141.2 MIPS**）
+  - 默认 `systemd` 路径已通过 `Basic System` / `D-Bus` / `logind`（峰值 **162.7 MIPS**）；核实 `/sys/class/tty/ttyS0/iomem_base = 0x10000000`（未被 `99-systemd.rules:14` 过滤），超时系单核解释器下 `Coldplug` + `ldconfig`/`pacman-init`/`sshdgenkeys`/`polkit`/`iwd`/`time-wait-sync` 等重服务抢占耗时所致（后续可评估给 UI 加可选自定义 bootargs 输入框）
+- [ ] **Ubuntu 26.04 `earlycon` 复测**：验证 `SBI_EXT_IPI` 修复是否同样解开了此前 `unregister_console_locked → __synchronize_srcu` 死锁
+- [ ] **Alpine `htop` 配色排查**：核对串口 `TERM`、`tput colors` 与 ANSI SGR 输出，确认为何截图未见彩色条块（bold/rev 正常）
+- [ ] **带界面 Chrome 人工确认大导出**：实测 `vdb` `512 MiB` / `1 GiB` `Export` 完整下载落盘（headless 中已确认 Worker Blob 与扇区无误）
 - [ ] **Debian 13 (trixie) `d-i` 键盘选择后卡在蓝屏**（`RUNNING` 128–161 MIPS，Net ON/OFF 均复现，非 SRCU 死锁；待切 `2 shell` 抓 `ps`/dmesg 排查）
 - [ ] **Ubuntu 24.04 initramfs**：已确认 `busybox wget -T 20` 崩溃为上游 `OPTION_INT` 空指针 Bug（非 rvemu 问题）；`Boot Custom` 仅挂 `vdb` 时 guest 内显示为 `/dev/vda`
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**

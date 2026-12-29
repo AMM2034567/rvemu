@@ -14,7 +14,7 @@
 | **Debian GNU/Linux 13 (trixie)** | `riscv64` / `mini.iso` | `Boot ISO…`（77.3 MiB，懒加载） | ✅ 回退 `Sv39`，完整进入 Debian 安装器 TUI（含 DEC 制表符边框），峰值 **117.8 MIPS** |
 | **Ubuntu 24.04 LTS (noble)** | `riscv64` / `Linux 7.0.0-31-generic` | `Load Image…` + `Load Initrd…`（免手动 DTB） | ✅ 自动 `1024 MiB RAM` + `auto-virt.dtb`，浏览器内直达 `casper` 交互式 netboot 提示符，峰值 **97.0 MIPS** |
 | **FreeBSD 15.2-RELEASE** | `riscv64` / `GENERIC` (ELF64) | `Boot ISO…`（581 MiB，懒加载 + ELF64 扁平化） | ✅ 浏览器端实测通过：惰性 FPU、`goldfish_rtc0`、`vtblk0/1`、`vtnet0`（DHCP + HTTPS `fetch` + `drill`），`Welcome to FreeBSD!`（峰值 **166.3 MIPS**） |
-| **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ⚠️ 浏览器端直启挂载 `airootfs.sfs` 并进入 `systemd`（`journald`/`networkd`/`udevd` 全绿，峰值 **162.7 MIPS**）；待优化 `ttyS0` 超时与 `ldconfig`/时间同步等待 |
+| **Arch Linux RISC-V** | `riscv64` / `Linux 7.0.13-arch1-1` | `Boot ISO…`（1.3 GiB，懒加载） | ✅ `init=/bin/bash` **~87s** 直达 `[root@archlinux /]#`（`Pacman v7.1.0`、`goldfish_rtc0`、`simpledrm`、`rv64emu Keyboard/Tablet`、`vda`、`eth0`、`crng 0.0s` 全认）；默认 `systemd` 已进 `Basic System`（峰值 **162.7 MIPS**），因 `pacman-init`/`ldconfig`/`sshdgenkeys`/`iwd`/`time-wait-sync` 及 `dev-ttyS0.device` 默认超时未达 getty |
 | **Ubuntu 26.04 LTS (resolute)** | `riscv64` / `Linux 7.0.0-30-generic` | `Load Image…` + `Load Initrd…`（`EFI zboot-zstd`） | ⚠️ 内核完整启动至 `Run /init`（`fzstd.js` + `riscv,isa-extensions`）；用户态 `ld.so` 强制要求 **RVA23**（`Zba`/`Zbb`/`Zbs`/`Zicond`/`RVV 1.0`），超出 RV64GC 范围 |
 | **Built-in Demo ROM** | `RV32IMA` bare-metal | 默认自动启动 | ✅ `help`/`uname`/`info`/`fib`/`bench`（手机端亦可跑 **43.3 MIPS**） |
 
