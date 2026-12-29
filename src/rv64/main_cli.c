@@ -148,8 +148,17 @@ static bool file_blk_flush(void *ud) {
     return fflush(ctx->fp) == 0;
 }
 
+static FILE *open_file(const char *path, const char *mode) {
+#ifdef _MSC_VER
+    FILE *f = NULL;
+    return (fopen_s(&f, path, mode) == 0) ? f : NULL;
+#else
+    return fopen(path, mode);
+#endif
+}
+
 static uint8_t *read_file_all(const char *path, size_t *out_len) {
-    FILE *f = fopen(path, "rb");
+    FILE *f = open_file(path, "rb");
     if (!f) { fprintf(stderr, "error: cannot open '%s'\n", path); return NULL; }
     fseek(f, 0, SEEK_END);
     long sz = ftell(f);
@@ -270,7 +279,7 @@ int main(int argc, char **argv) {
 
     file_blk_ctx_t blk_ctx = {0};
     if (disk_path) {
-        blk_ctx.fp = fopen(disk_path, disk_ro ? "rb" : "r+b");
+        blk_ctx.fp = open_file(disk_path, disk_ro ? "rb" : "r+b");
         if (!blk_ctx.fp) {
             fprintf(stderr, "error: cannot open disk '%s'\n", disk_path);
             return 1;

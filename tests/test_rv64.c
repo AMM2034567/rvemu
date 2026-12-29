@@ -228,7 +228,7 @@ static void test_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
     rv64_state_t cpu;
     rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
     memset(g_disk, 0, sizeof(g_disk));
-    strcpy((char *)(g_disk + 2 * 512), "HELLO-RV64-VIRTIO");
+    memcpy(g_disk + 2 * 512, "HELLO-RV64-VIRTIO", sizeof("HELLO-RV64-VIRTIO"));
 
     rv64_blk_backend_t be = {
         .capacity_sectors = 8, .read_only = false, .userdata = NULL,
@@ -345,7 +345,7 @@ static void test_dual_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
     rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
     memset(g_disk, 0, sizeof(g_disk));
     memset(g_disk2, 0, sizeof(g_disk2));
-    strcpy((char *)(g_disk + 0), "RO-ISO-SLOT0");
+    memcpy(g_disk + 0, "RO-ISO-SLOT0", sizeof("RO-ISO-SLOT0"));
 
     rv64_blk_backend_t be0 = {
         .capacity_sectors = 8, .read_only = true, .userdata = NULL,
@@ -384,7 +384,7 @@ static void test_dual_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
     rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 1);
 
     /* Slot 0 rejects writes (RO) */
-    strcpy((char *)rv64_ram_ptr(&cpu, 0x80044000ull, 16), "BLOCKED");
+    memcpy(rv64_ram_ptr(&cpu, 0x80044000ull, 16), "BLOCKED", sizeof("BLOCKED"));
     submit_blk_req(&cpu, blk0, 0x80040000ull, 0x80041000ull, 0x80043000ull, 0x80044000ull, 0x80045000ull, 1, 0, 512, 0, 1);
     CHECK(rv64_phys_read(&cpu, 0x80045000ull, 1, &v) && v == 1u, "slot0 write returns IOERR");
     rv64_phys_write(&cpu, blk0 + 0x064, 4, 1);
@@ -399,7 +399,7 @@ static void test_dual_virtio_blk_and_plic(uint8_t *ram, uint64_t ram_size) {
     rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, 2);
 
     memset(rv64_ram_ptr(&cpu, 0x80054000ull, 512), 0, 512);
-    strcpy((char *)rv64_ram_ptr(&cpu, 0x80054000ull, 32), "PERSIST-VDB-OK");
+    memcpy(rv64_ram_ptr(&cpu, 0x80054000ull, 32), "PERSIST-VDB-OK", sizeof("PERSIST-VDB-OK"));
     submit_blk_req(&cpu, blk1, 0x80050000ull, 0x80051000ull, 0x80053000ull, 0x80054000ull, 0x80055000ull, 1, 3, 512, 0, 1);
     CHECK(rv64_phys_read(&cpu, 0x80055000ull, 1, &v) && v == 0u, "slot1 write OK");
     CHECK(strcmp((char *)(g_disk2 + 3 * 512), "PERSIST-VDB-OK") == 0, "slot1 write reached backend");

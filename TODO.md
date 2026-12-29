@@ -78,5 +78,5 @@
 ### 5. 性能与工程质量
 - [ ] **手机端性能优化**：进一步降低每指令开销，提升冷启动速度
 - [ ] 评估更激进的解释器 / 动态翻译优化（superblock / Wasm JIT 实验）
-- [ ] 清理 Windows MSVC 编译 `tests/test_rv64.c`、`src/rv64/main_cli.c` 时的 `strcpy` / `fopen` 弃用警告
+- [x] 清理 Windows MSVC 编译 `tests/test_rv64.c`、`src/rv64/main_cli.c` 时的 `strcpy` / `fopen` 弃用警告（`memcpy` + `_MSC_VER` `fopen_s` 封装）
 - [ ] 升级 `.github/workflows/pages.yml` 中的 Actions，消除 `Node.js 20 is deprecated` 提示
