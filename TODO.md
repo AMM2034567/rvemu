@@ -72,7 +72,7 @@
 - [x] **Chimera Linux `riscv64`（`LIVE-20261103-base.iso`, `1099.4 MiB`, `Linux 7.3.1-0-generic`）**：零 C/Wasm 改动，确认 `/live/vmlinux` 为带 `CONFIG_EFI_STUB=y` 的标准 raw RISC-V `Image`；在 `web/iso.js` 补上 `/live` 递归与 `/vmlinux` 匹配后，真实 Chromium 内 **~204–206s**（17.18B 指令，峰值 **127.8 MIPS**）挂载 `filesystem.erofs` 并完成 `dinit` + `udevd` + `dbus` + `networkmanager` + `polkitd` + `elogind` 启动，双屏（`ttyS0` + `tty1`）直达 `chimera login:`（零 console 报错）
 - [ ] 尝试 **LFS (Linux From Scratch) riscv64**
 - [ ] 尝试 **OpenWrt**（官方无 `riscv64/generic`，需源码/ImageBuilder 构建；用户态已确认 RV64GC）/ **Fedora**（F45 仅 `.raw.xz`，需预解压 + 提取内核/initrd）；*Void 官方 `live/current` 暂无 `riscv64` 镜像*
-- [ ] 终端支持固定行列 / 自动换行模式（优化 Debian `d-i` 等 80×24 全屏 TUI 排版）
+- [x] 终端支持固定行列 / 自动换行模式（工具栏 `Wrap` / `80×24` / `120×36`，`localStorage` 记忆；含 VT100 `xenl` 末列延迟换行、`DECAWM ?7h/l`、窄屏横向滚动、紧致行高与实心背景缝隙修复）
 - [ ] 完善独立 **OpenSBI** BIOS 引导链路与回归测试
 
 ### 5. 性能与工程质量

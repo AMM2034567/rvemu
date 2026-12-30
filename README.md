@@ -178,6 +178,7 @@ startx -- -keeptty
 - 完整 VT100 / ANSI 转义（清屏/擦除/光标定位/增删行列/OSC 吞并）
 - 16 色 / 256 色 / 24-bit Truecolor（含 ISO-8613-6 冒号语法）；串口默认 `TERM=vt100`，如需让 `htop` 等程序输出彩色请先执行 `export TERM=xterm-256color`
 - **DEC Special Graphics** 制表符映射（`ESC ( 0` / `ESC ) 0` + `SO`/`SI`），`d-i` / `htop` / `menuconfig` 边框清晰渲染
+- **`Wrap` / `80×24` / `120×36` 终端模式切换**（`localStorage` 记忆）：支持 VT100 末列延迟换行（`xenl`）、`DECAWM`（`?7h/l`）与窄屏横向滚动，Debian `d-i` 等全屏 TUI 边框像素级对齐
 - 手机软键盘与中文 IME 适配
 
 ## 构建与测试

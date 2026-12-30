@@ -14,6 +14,7 @@ const fbDot = document.getElementById("fb-dot");
 const termWrap = document.getElementById("terminal-wrap");
 const termEl = document.getElementById("terminal");
 const termInput = document.getElementById("term-input");
+const termModeSelect = document.getElementById("term-mode-select");
 const statusPill = document.getElementById("status-pill");
 const metricPc = document.getElementById("metric-pc");
 const metricMips = document.getElementById("metric-mips");
@@ -55,6 +56,7 @@ const btnWipeVdb = document.getElementById("btn-wipe-vdb");
 
 const VALID_VDB_SIZES = ["0", "64", "128", "256", "512", "1024"];
 const VALID_FB_MODES = ["640x480", "800x600", "1024x768", "1280x720"];
+const VALID_TERM_MODES = ["wrap", "80x24", "120x36"];
 
 try {
   const savedVdb = localStorage.getItem("rvemu-vdb-mb");
@@ -64,6 +66,10 @@ try {
   const savedFbRes = localStorage.getItem("rvemu-fb-res");
   if (fbResSelect && savedFbRes && VALID_FB_MODES.includes(savedFbRes)) {
     fbResSelect.value = savedFbRes;
+  }
+  const savedTermMode = localStorage.getItem("rvemu-term-mode");
+  if (termModeSelect && savedTermMode && VALID_TERM_MODES.includes(savedTermMode)) {
+    termModeSelect.value = savedTermMode;
   }
   const savedRelay = localStorage.getItem("rvemu-net-relay");
   if (savedRelay) netRelayUrlInput.value = savedRelay;
@@ -96,7 +102,41 @@ let curBg = "";
 let curFgColor = "";
 let curBgColor = "";
 let cursorVisible = true;
+let termFixedCols = 0; // 0 = fluid CSS wrap; >0 = fixed VT100 grid width
+let termFixedRows = 0;
+let autoWrap = true;   // DECSET ?7h/l (DECAWM)
+let pendingWrap = false; // VT100 xenl: defer wrap after writing last column
 let escState = "normal"; // normal | esc | esc_consume1 | csi | osc | osc_esc
+
+function clampCol(col) {
+  return termFixedCols > 0 ? Math.min(termFixedCols - 1, Math.max(0, col)) : Math.max(0, col);
+}
+
+function applyTermMode(mode, persist = true) {
+  const safe = VALID_TERM_MODES.includes(mode) ? mode : "wrap";
+  if (termModeSelect && termModeSelect.value !== safe) {
+    termModeSelect.value = safe;
+  }
+  const m = safe.match(/^(\d+)x(\d+)$/);
+  if (m) {
+    termFixedCols = parseInt(m[1], 10);
+    termFixedRows = parseInt(m[2], 10);
+    termEl.classList.add("term-fixed");
+    termEl.style.setProperty("--term-cols", String(termFixedCols));
+    termEl.style.setProperty("--term-rows", String(termFixedRows));
+  } else {
+    termFixedCols = 0;
+    termFixedRows = 0;
+    pendingWrap = false;
+    termEl.classList.remove("term-fixed");
+    termEl.style.removeProperty("--term-cols");
+    termEl.style.removeProperty("--term-rows");
+  }
+  if (persist) {
+    try { localStorage.setItem("rvemu-term-mode", safe); } catch {}
+  }
+  scheduleRender();
+}
 let escDesignator = "";
 let g0Charset = "B"; // "B" ASCII | "0" DEC Special Graphics
 let g1Charset = "B";
@@ -227,6 +267,18 @@ function ensureRow(row) {
 }
 
 function writeCharAtCursor(ch) {
+  if (termFixedCols > 0) {
+    if (pendingWrap) {
+      pendingWrap = false;
+      if (autoWrap) {
+        curCol = 0;
+        newLine();
+      }
+    }
+    if (curCol >= termFixedCols) {
+      curCol = termFixedCols - 1;
+    }
+  }
   ensureRow(curRow);
   const line = lineToPlain(curRow);
   const cls = currentClass();
@@ -259,7 +311,12 @@ function writeCharAtCursor(ch) {
       segs.push({ text: ch, cls, style });
     }
   }
-  curCol++;
+  if (termFixedCols > 0 && curCol >= termFixedCols - 1) {
+    curCol = termFixedCols - 1;
+    pendingWrap = true;
+  } else {
+    curCol++;
+  }
 }
 
 function newLine() {
@@ -271,6 +328,7 @@ function clearTerminal() {
   termLines = [[{ text: "", cls: "", style: "" }]];
   curRow = 0;
   curCol = 0;
+  pendingWrap = false;
   cursorVisible = true;
   scheduleRender();
 }
@@ -298,8 +356,9 @@ function eraseInLine(mode) {
 }
 
 function eraseInDisplay(mode) {
+  pendingWrap = false;
   if (mode === 2 || mode === 3) {
-    termLines = [[{ text: "", cls: "" }]];
+    termLines = [[{ text: "", cls: "", style: "" }]];
     curRow = 0;
     curCol = 0;
     cursorVisible = true;
@@ -414,8 +473,11 @@ function applyCsi(final, rawParams) {
   const n1 = p0 || 1;
 
   if (isPrivate) {
-    if (final === "h" && nums.includes(25)) cursorVisible = true;
-    else if (final === "l" && nums.includes(25)) cursorVisible = false;
+    if (nums.includes(25)) cursorVisible = final === "h";
+    if (nums.includes(7)) {
+      autoWrap = final === "h";
+      if (!autoWrap) pendingWrap = false;
+    }
     return;
   }
 
@@ -435,37 +497,46 @@ function applyCsi(final, rawParams) {
       const c = Math.max(1, nums[1] || 1) - 1;
       curRow = Math.min(r, MAX_LINES - 1);
       ensureRow(curRow);
-      curCol = c;
+      curCol = clampCol(c);
+      pendingWrap = false;
       break;
     }
     case "A":
       curRow = Math.max(0, curRow - n1);
+      pendingWrap = false;
       break;
     case "B":
       curRow = Math.min(MAX_LINES - 1, curRow + n1);
       ensureRow(curRow);
+      pendingWrap = false;
       break;
     case "C":
-      curCol += n1;
+      curCol = clampCol(curCol + n1);
+      pendingWrap = false;
       break;
     case "D":
       curCol = Math.max(0, curCol - n1);
+      pendingWrap = false;
       break;
     case "E": // Cursor Next Line
       curRow = Math.min(MAX_LINES - 1, curRow + n1);
       ensureRow(curRow);
       curCol = 0;
+      pendingWrap = false;
       break;
     case "F": // Cursor Previous Line
       curRow = Math.max(0, curRow - n1);
       curCol = 0;
+      pendingWrap = false;
       break;
     case "G":
-      curCol = Math.max(0, n1 - 1);
+      curCol = clampCol(Math.max(0, n1 - 1));
+      pendingWrap = false;
       break;
     case "d":
       curRow = Math.min(Math.max(0, n1 - 1), MAX_LINES - 1);
       ensureRow(curRow);
+      pendingWrap = false;
       break;
     case "X": { // Erase characters (without moving cursor)
       ensureRow(curRow);
@@ -508,10 +579,12 @@ function applyCsi(final, rawParams) {
     case "s":
       savedRow = curRow;
       savedCol = curCol;
+      pendingWrap = false;
       break;
     case "u":
       curRow = Math.min(savedRow, termLines.length - 1);
-      curCol = savedCol;
+      curCol = clampCol(savedCol);
+      pendingWrap = false;
       break;
   }
 }
@@ -524,18 +597,28 @@ function writeTerminal(text) {
         escState = "esc";
       } else if (ch === "\r") {
         curCol = 0;
+        pendingWrap = false;
       } else if (ch === "\n") {
         curCol = 0;
+        pendingWrap = false;
         newLine();
       } else if (ch === "\b") {
         if (curCol > 0) curCol--;
+        pendingWrap = false;
       } else if (ch === "\x0e") { // SO: select G1
         activeGl = 1;
       } else if (ch === "\x0f") { // SI: select G0
         activeGl = 0;
       } else if (ch === "\t") {
         const spaces = 8 - (curCol % 8);
-        for (let s = 0; s < spaces; s++) writeCharAtCursor(" ");
+        for (let s = 0; s < spaces; s++) {
+          if (termFixedCols > 0 && curCol >= termFixedCols - 1) {
+            curCol = termFixedCols - 1;
+            pendingWrap = false;
+            break;
+          }
+          writeCharAtCursor(" ");
+        }
       } else if (ch >= " ") {
         writeCharAtCursor(mapTerminalChar(ch));
       }
@@ -551,21 +634,26 @@ function writeTerminal(text) {
         g0Charset = "B";
         g1Charset = "B";
         activeGl = 0;
+        autoWrap = true;
         clearTerminal();
         escState = "normal";
       } else if (ch === "7") {
         savedRow = curRow;
         savedCol = curCol;
+        pendingWrap = false;
         escState = "normal";
       } else if (ch === "8") {
         curRow = Math.min(savedRow, termLines.length - 1);
-        curCol = savedCol;
+        curCol = clampCol(savedCol);
+        pendingWrap = false;
         escState = "normal";
       } else if (ch === "D") {
         newLine();
+        pendingWrap = false;
         escState = "normal";
       } else if (ch === "M") {
         if (curRow > 0) curRow--;
+        pendingWrap = false;
         escState = "normal";
       } else if (ch === "(" || ch === ")" || ch === "*" || ch === "+" || ch === "#" || ch === "%") {
         // Consume 1 trailing designator byte (e.g., ESC ( 0, ESC ) 0, ESC ( B, ESC % G)
@@ -1718,6 +1806,14 @@ btnNetToggle.addEventListener("click", () => {
 netRelayUrlInput.addEventListener("change", () => {
   try { localStorage.setItem("rvemu-net-relay", (netRelayUrlInput.value || "").trim()); } catch {}
 });
+if (termModeSelect) {
+  termModeSelect.addEventListener("change", () => {
+    applyTermMode(termModeSelect.value);
+    focusTerminal();
+  });
+}
+applyTermMode(termModeSelect ? termModeSelect.value : "wrap", false);
+
 btnReset.addEventListener("click", () => {
   clearTerminal();
   worker.postMessage({ type: "reset" });

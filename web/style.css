@@ -408,6 +408,33 @@ html, body {
   min-height: 100%;
 }
 
+.terminal.term-fixed {
+  white-space: pre;
+  word-break: normal;
+  overflow-wrap: normal;
+  line-height: 1.15;
+  letter-spacing: 0;
+  font-variant-ligatures: none;
+  min-width: calc(var(--term-cols, 80) * 1ch);
+  width: max-content;
+}
+
+.terminal.term-fixed span[class*="bg-"],
+.terminal.term-fixed span[style*="background"] {
+  padding-block: 0.08em;
+}
+
+.terminal.term-fixed .cursor {
+  width: 1ch;
+  height: 1.15em;
+  vertical-align: bottom;
+}
+
+.terminal.term-fixed .cursor.cursor-over {
+  width: auto;
+  vertical-align: baseline;
+}
+
 .term-input {
   position: fixed;
   top: 0;
