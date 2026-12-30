@@ -77,7 +77,7 @@ TODO.md                    # 后续计划清单
 | `virtio-net` | `0x10003000` | `3` | `eth0`（`10.0.2.15/24`，网关 `10.0.2.2`，DNS `10.0.2.3`） |
 | `virtio-input` #0 | `0x10004000` | `4` | `rv64emu Keyboard`（`EV_KEY` `1..127`） |
 | `virtio-input` #1 | `0x10005000` | `5` | `rv64emu Tablet`（`ABS_X/Y` `0..32767` + 按键 + 滚轮） |
-| `virtio-gpu` (2D) | `0x10006000` | `6` | `virtio_gpu` DRM 2D（共用 4 MiB 显存，支持 `TRANSFER_TO_HOST_2D` / `SET_SCANOUT` / `RESOURCE_FLUSH`） |
+| `virtio-gpu` (2D) | `0x10006000` | `6` | `virtio_gpu` DRM 2D（共用 4 MiB 显存，实测免 `xf86-video-fbdev` 跑通 Xorg `modesetting` + JWM） |
 | `simple-framebuffer` | `0x40000000` | — | `640×480` / `800×600` / `1024×768` / `1280×720` `a8r8g8b8` 独立 4 MiB 显存（支持全屏） |
 | RAM | `0x80000000` | — | 支持 `16` ~ `1024 MiB`（按镜像自动扩容） |
 

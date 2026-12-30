@@ -48,7 +48,7 @@
   - 必装 **`font-dejavu`**（JWM 默认主题依赖 `Sans-12:bold`）
   - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`
 - [x] **Framebuffer 体验优化**：支持分辨率切换（`640×480` / `800×600` / `1024×768` / `1280×720`，`localStorage` 记忆，显存扩至 4 MiB，`emu_fb_set_mode` 边界校验）与全屏按钮（`⛶`，`#fb-wrap:fullscreen` 保持等比与 1:1 绝对坐标鼠标映射）；实测 Alpine `1024×768` (`stride=4096`) + 全屏进出均通过，`web/rv64emu.wasm` **50.8 KB**
-- [x] **GUI Phase 3：`virtio-gpu` 2D**（`src/rv64/rv64_virtio_gpu.c`，`0x10006000`，IRQ `6`，Device ID `16`，零 `malloc` 4096 项 `backing_pool` + 共用 4 MiB `g_fb`；已修复 Virtio 1.2 `SHM_LEN_LOW/HIGH=0xFFFFFFFF`；内置浏览器实测裸机彩条 DEMO + Alpine 3.25.1 `virtio_gpu` DRM `card1`/`renderD128`/`fb1` 及禁用 `simpledrm` 下独立驱动 `tty1`，**零 console 报错**，`web/rv64emu.wasm` **61.8 KB**）
+- [x] **GUI Phase 3：`virtio-gpu` 2D**（`src/rv64/rv64_virtio_gpu.c`，`0x10006000`，IRQ `6`，Device ID `16`，零 `malloc` 4096 项 `backing_pool` + 共用 4 MiB `g_fb`；已修复 Virtio 1.2 `SHM_LEN_LOW/HIGH=0xFFFFFFFF`；内置浏览器实测裸机彩条 DEMO + Alpine 3.25.1 `virtio_gpu` DRM `card1`/`renderD128`/`fb1` + 禁用 `simpledrm` 独立驱动 `tty1` + **免 `xf86-video-fbdev` 跑通 Xorg `modesetting` + `ShadowFB` + JWM 桌面与键鼠交互（零 `(EE)`）**，`web/rv64emu.wasm` **61.8 KB**）
 - [x] 修复 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（为 `keydown` → 同窗口 `input` 增加 50ms 精确去重，兼容手机软键盘/IME/连击与 `Enter`/`Backspace`）
 - [x] 修复从 `FB` 点击 `Term`（`#view-term`）切回终端后丢焦点导致打字无响应的问题（点击后调用 `focusTerminal()`，已实测 `activeElement.id === "term-input"`）
 - [ ] Canvas 输入增强：检查 `Shift`/组合键与手机触摸拖拽体验
