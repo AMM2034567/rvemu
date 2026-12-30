@@ -970,13 +970,14 @@ function maybeSendFbFrame(force = false) {
     fbReadyNotified = true;
     self.postMessage({ type: "fb_ready" });
   }
-  self.postMessage({ type: "fb_frame", width, height, buf: copy.buffer }, [copy.buffer]);
+  const gpuActive = Boolean(wasm64.emu_gpu_active && wasm64.emu_gpu_active());
+  self.postMessage({ type: "fb_frame", width, height, gpuActive, buf: copy.buffer }, [copy.buffer]);
 }
 
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=16");
+      const resp = await fetch("rv64emu.wasm?v=18");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -1104,6 +1105,9 @@ function loadAndReset() {
     }
     if (wasm.emu_input_attach) {
       wasm.emu_input_attach(1);
+    }
+    if (wasm.emu_gpu_attach) {
+      wasm.emu_gpu_attach(1);
     }
     if (wasm.emu_rtc_set_ns) {
       const ns = BigInt(Date.now()) * 1000000n;

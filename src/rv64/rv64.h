@@ -28,6 +28,10 @@ extern "C" {
 #define RV64_VIRTIO_INPUT_BASE 0x10004000ull
 #define RV64_VIRTIO_INPUT_SIZE 0x00001000ull
 #define RV64_MAX_VIRTIO_INPUT  2u
+#define RV64_VIRTIO_GPU_BASE   0x10006000ull
+#define RV64_VIRTIO_GPU_SIZE   0x00001000ull
+#define RV64_GPU_MAX_RESOURCES 16u
+#define RV64_GPU_MAX_BACKING   4096u
 #define RV64_FB_BASE           0x40000000ull
 #define RV64_FB_DEFAULT_W      800u
 #define RV64_FB_DEFAULT_H      600u
@@ -40,6 +44,7 @@ extern "C" {
 #define RV64_IRQ_VIRTIO_NET    3u
 #define RV64_IRQ_VIRTIO_INPUT0 4u
 #define RV64_IRQ_VIRTIO_INPUT1 5u
+#define RV64_IRQ_VIRTIO_GPU    6u
 #define RV64_IRQ_UART          10u
 #define RV64_IRQ_RTC           11u
 #define RV64_PLIC_NUM_IRQS   32u
@@ -263,6 +268,50 @@ typedef struct {
     rv64_virtio_queue_t queues[2]; /* 0 = eventq, 1 = statusq */
 } rv64_virtio_input_t;
 
+/* Virtio-GPU 2D backing entry (16 bytes) */
+typedef struct {
+    uint64_t addr;
+    uint32_t len;
+    uint32_t pad;
+} rv64_gpu_backing_t;
+
+/* Virtio-GPU 2D resource descriptor */
+typedef struct {
+    bool active;
+    uint32_t resource_id;
+    uint32_t format;
+    uint32_t width;
+    uint32_t height;
+    uint32_t backing_start;
+    uint32_t backing_count;
+} rv64_gpu_resource_t;
+
+/* Virtio-MMIO v2 GPU (2D) device state */
+typedef struct {
+    bool attached;
+    rv64_gpu_backing_t *backing_pool;
+    uint32_t backing_cap;
+    uint32_t backing_used;
+
+    uint32_t device_features_sel;
+    uint32_t driver_features[2];
+    uint32_t driver_features_sel;
+    uint32_t queue_sel;
+    uint32_t interrupt_status;
+    uint32_t status;
+    uint32_t config_gen;
+    uint32_t events_read;
+
+    uint32_t scanout_res_id;
+    uint32_t scanout_x;
+    uint32_t scanout_y;
+    uint32_t scanout_w;
+    uint32_t scanout_h;
+
+    rv64_gpu_resource_t resources[RV64_GPU_MAX_RESOURCES];
+    rv64_virtio_queue_t queues[2]; /* 0 = controlq, 1 = cursorq */
+} rv64_virtio_gpu_t;
+
 /* Virtio-MMIO v2 block device state */
 typedef struct {
     bool attached;
@@ -376,6 +425,7 @@ typedef struct rv64_state {
     rv64_virtio_blk_t blk[RV64_MAX_VIRTIO_BLK];
     rv64_virtio_net_t net;
     rv64_virtio_input_t input[RV64_MAX_VIRTIO_INPUT];
+    rv64_virtio_gpu_t gpu;
 
     /* Optional linear framebuffer (simple-framebuffer, a8r8g8b8) */
     uint8_t *fb;
@@ -501,6 +551,12 @@ void rv64_virtio_input_reset(rv64_state_t *cpu, uint32_t slot);
 void rv64_virtio_input_reset_all(rv64_state_t *cpu);
 uint32_t rv64_virtio_input_read(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size);
 void rv64_virtio_input_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, uint32_t size, uint32_t val);
+
+/* Virtio-MMIO v2 GPU (2D) interface */
+void rv64_attach_gpu(rv64_state_t *cpu, rv64_gpu_backing_t *pool, uint32_t cap);
+void rv64_virtio_gpu_reset(rv64_state_t *cpu);
+uint32_t rv64_virtio_gpu_read(rv64_state_t *cpu, uint32_t offset, uint32_t size);
+void rv64_virtio_gpu_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, uint32_t val);
 
 /* Internal Goldfish RTC interface */
 void rv64_rtc_reset(rv64_state_t *cpu);

@@ -18,6 +18,7 @@ extern void host_net_tx(uint32_t ptr, uint32_t len);
 
 static rv64_state_t g_cpu;
 static rv64_dcache_entry_t g_dcache[RV64_DCACHE_SIZE];
+static rv64_gpu_backing_t g_gpu_backing[RV64_GPU_MAX_BACKING];
 static uint8_t *g_ram = 0;
 static uint64_t g_ram_size = 0;
 static uint8_t *g_fb = 0;
@@ -161,6 +162,20 @@ void emu_input_attach(int enabled) {
 WASM_EXPORT("emu_input_push")
 int emu_input_push(uint32_t slot, uint32_t type, uint32_t code, uint32_t value) {
     return rv64_input_push_event(&g_cpu, slot, (uint16_t)type, (uint16_t)code, value) ? 1 : 0;
+}
+
+WASM_EXPORT("emu_gpu_attach")
+void emu_gpu_attach(int enabled) {
+    if (enabled) {
+        rv64_attach_gpu(&g_cpu, g_gpu_backing, RV64_GPU_MAX_BACKING);
+    } else {
+        rv64_attach_gpu(&g_cpu, NULL, 0u);
+    }
+}
+
+WASM_EXPORT("emu_gpu_active")
+int emu_gpu_active(void) {
+    return (g_cpu.gpu.attached && g_cpu.gpu.scanout_res_id != 0u) ? 1 : 0;
 }
 
 WASM_EXPORT("emu_rtc_set_ns")

@@ -881,6 +881,181 @@ static void test_goldfish_rtc(uint8_t *ram, uint64_t ram_size) {
     printf("PASS: test_goldfish_rtc\n");
 }
 
+static void test_virtio_gpu_and_plic(uint8_t *ram, uint64_t ram_size) {
+    static rv64_gpu_backing_t pool[RV64_GPU_MAX_BACKING];
+    static uint8_t fb[64 * 48 * 4];
+    rv64_state_t cpu;
+    rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
+    rv64_attach_fb(&cpu, fb, sizeof(fb), 64, 48);
+    rv64_attach_gpu(&cpu, pool, RV64_GPU_MAX_BACKING);
+    rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
+
+    const uint64_t gbase = RV64_VIRTIO_GPU_BASE;
+    uint64_t v = 0;
+    CHECK(rv64_phys_read(&cpu, gbase + 0x000, 4, &v) && v == 0x74726976u, "gpu magic");
+    CHECK(rv64_phys_read(&cpu, gbase + 0x004, 4, &v) && v == 2u, "gpu version 2");
+    CHECK(rv64_phys_read(&cpu, gbase + 0x008, 4, &v) && v == 16u, "gpu device id 16");
+    rv64_phys_write(&cpu, gbase + 0x014, 4, 1u);
+    CHECK(rv64_phys_read(&cpu, gbase + 0x010, 4, &v) && v == 1u, "gpu VIRTIO_F_VERSION_1");
+    CHECK(rv64_phys_read(&cpu, gbase + 0x108, 4, &v) && v == 1u, "gpu num_scanouts=1");
+    CHECK(rv64_phys_read(&cpu, gbase + 0x0B0, 4, &v) && v == 0xFFFFFFFFu, "gpu SHM len low absent");
+    CHECK(rv64_phys_read(&cpu, gbase + 0x0B4, 4, &v) && v == 0xFFFFFFFFu, "gpu SHM len high absent");
+
+    /* Enable PLIC IRQ 6 */
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + RV64_IRQ_VIRTIO_GPU * 4u, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x2080, 4, 1u << RV64_IRQ_VIRTIO_GPU);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201000, 4, 0);
+
+    /* Configure controlq (0) and cursorq (1) */
+    const uint64_t desc0 = 0x80040000ull, avail0 = 0x80041000ull, used0 = 0x80042000ull;
+    const uint64_t desc1 = 0x80043000ull, avail1 = 0x80044000ull, used1 = 0x80045000ull;
+    rv64_phys_write(&cpu, gbase + 0x030, 4, 0);
+    rv64_phys_write(&cpu, gbase + 0x038, 4, 8);
+    rv64_phys_write(&cpu, gbase + 0x080, 4, (uint32_t)desc0);
+    rv64_phys_write(&cpu, gbase + 0x090, 4, (uint32_t)avail0);
+    rv64_phys_write(&cpu, gbase + 0x0A0, 4, (uint32_t)used0);
+    rv64_phys_write(&cpu, gbase + 0x044, 4, 1);
+    rv64_phys_write(&cpu, gbase + 0x030, 4, 1);
+    rv64_phys_write(&cpu, gbase + 0x038, 4, 8);
+    rv64_phys_write(&cpu, gbase + 0x080, 4, (uint32_t)desc1);
+    rv64_phys_write(&cpu, gbase + 0x090, 4, (uint32_t)avail1);
+    rv64_phys_write(&cpu, gbase + 0x0A0, 4, (uint32_t)used1);
+    rv64_phys_write(&cpu, gbase + 0x044, 4, 1);
+
+    const uint64_t req_pa = 0x80050000ull, ext_pa = 0x80051000ull, resp_pa = 0x80052000ull;
+    uint16_t aidx0 = 0, aidx1 = 0;
+
+    /* Helper: submit 1-OUT + 1-IN (or 2-OUT + 1-IN when ext_len > 0) command to controlq */
+    #define GPU_SEND_CTRL(req_len, ext_len, resp_len) do { \
+        uint8_t *dp = rv64_ram_ptr(&cpu, desc0, 48); \
+        *(uint64_t *)(dp + 0) = req_pa; *(uint32_t *)(dp + 8) = (req_len); \
+        *(uint16_t *)(dp + 12) = 1u; *(uint16_t *)(dp + 14) = 1u; \
+        if ((ext_len) > 0) { \
+            *(uint64_t *)(dp + 16) = ext_pa; *(uint32_t *)(dp + 24) = (ext_len); \
+            *(uint16_t *)(dp + 28) = 1u; *(uint16_t *)(dp + 30) = 2u; \
+            *(uint64_t *)(dp + 32) = resp_pa; *(uint32_t *)(dp + 40) = (resp_len); \
+            *(uint16_t *)(dp + 44) = 2u; *(uint16_t *)(dp + 46) = 0u; \
+        } else { \
+            *(uint64_t *)(dp + 16) = resp_pa; *(uint32_t *)(dp + 24) = (resp_len); \
+            *(uint16_t *)(dp + 28) = 2u; *(uint16_t *)(dp + 30) = 0u; \
+        } \
+        memset(rv64_ram_ptr(&cpu, resp_pa, (resp_len)), 0, (resp_len)); \
+        uint8_t *av = rv64_ram_ptr(&cpu, avail0, 20); \
+        *(uint16_t *)(av + 4 + (aidx0 % 8) * 2) = 0; \
+        aidx0++; *(uint16_t *)(av + 2) = aidx0; \
+        rv64_phys_write(&cpu, gbase + 0x050, 4, 0); \
+        uint64_t irq = 0; \
+        CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &irq) && irq == RV64_IRQ_VIRTIO_GPU, "gpu IRQ 6"); \
+        rv64_phys_write(&cpu, gbase + 0x064, 4, 1); \
+        rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, RV64_IRQ_VIRTIO_GPU); \
+    } while (0)
+
+    uint8_t *req = rv64_ram_ptr(&cpu, req_pa, 64);
+    uint8_t *ext = rv64_ram_ptr(&cpu, ext_pa, 64);
+    uint8_t *resp = rv64_ram_ptr(&cpu, resp_pa, 512);
+
+    /* 1. GET_DISPLAY_INFO */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0100u;
+    GPU_SEND_CTRL(24, 0, 408);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1101u, "GET_DISPLAY_INFO OK");
+    CHECK(*(uint32_t *)(resp + 24 + 8) == 64u && *(uint32_t *)(resp + 24 + 12) == 48u &&
+          *(uint32_t *)(resp + 24 + 16) == 1u, "display info matches 64x48 enabled");
+
+    /* 2. RESOURCE_CREATE_2D (id=1, R8G8B8X8_UNORM=134, 64x48) */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0101u;
+    *(uint32_t *)(req + 24) = 1u;
+    *(uint32_t *)(req + 28) = 134u;
+    *(uint32_t *)(req + 32) = 64u;
+    *(uint32_t *)(req + 36) = 48u;
+    GPU_SEND_CTRL(40, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u, "RESOURCE_CREATE_2D OK");
+
+    /* 3. RESOURCE_ATTACH_BACKING with 2 non-contiguous RAM chunks (6144 B each = 12288 B = 64x48x4) */
+    const uint64_t pg0 = 0x80060000ull, pg1 = 0x80070000ull;
+    uint8_t *p0 = rv64_ram_ptr(&cpu, pg0, 6144);
+    uint8_t *p1 = rv64_ram_ptr(&cpu, pg1, 6144);
+    for (uint32_t i = 0; i < 6144; i += 4) {
+        /* R8G8B8X8: R=0x11, G=0x22, B=0x33 */
+        p0[i] = 0x11; p0[i + 1] = 0x22; p0[i + 2] = 0x33; p0[i + 3] = 0x00;
+        /* R8G8B8X8: R=0xAA, G=0x55, B=0x00 */
+        p1[i] = 0xAA; p1[i + 1] = 0x55; p1[i + 2] = 0x00; p1[i + 3] = 0x00;
+    }
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0106u;
+    *(uint32_t *)(req + 24) = 1u;
+    *(uint32_t *)(req + 28) = 2u; /* 2 entries */
+    *(uint64_t *)(ext + 0) = pg0; *(uint32_t *)(ext + 8) = 6144u; *(uint32_t *)(ext + 12) = 0;
+    *(uint64_t *)(ext + 16) = pg1; *(uint32_t *)(ext + 24) = 6144u; *(uint32_t *)(ext + 28) = 0;
+    GPU_SEND_CTRL(32, 32, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.gpu.backing_used == 2u, "ATTACH_BACKING OK");
+
+    /* 4. SET_SCANOUT (id=1, full 64x48) + verify R8G8B8X8 -> a8r8g8b8 swizzle across non-contiguous chunks */
+    cpu.fb_dirty = false;
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0103u;
+    *(uint32_t *)(req + 32) = 64u; *(uint32_t *)(req + 36) = 48u;
+    *(uint32_t *)(req + 40) = 0u; *(uint32_t *)(req + 44) = 1u;
+    GPU_SEND_CTRL(48, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.gpu.scanout_res_id == 1u && cpu.fb_dirty, "SET_SCANOUT OK");
+    CHECK(fb[0] == 0x33 && fb[1] == 0x22 && fb[2] == 0x11 && fb[3] == 0xFF, "chunk0 swizzle OK");
+    CHECK(fb[6144] == 0x00 && fb[6145] == 0x55 && fb[6146] == 0xAA && fb[6147] == 0xFF, "chunk1 swizzle OK");
+
+    /* 5. Partial TRANSFER_TO_HOST_2D + RESOURCE_FLUSH */
+    p0[0] = 0xFE; p0[1] = 0xDC; p0[2] = 0xBA; p0[3] = 0x00;
+    cpu.fb_dirty = false;
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0105u;
+    *(uint32_t *)(req + 24) = 0u; *(uint32_t *)(req + 28) = 0u;
+    *(uint32_t *)(req + 32) = 1u; *(uint32_t *)(req + 36) = 1u;
+    *(uint64_t *)(req + 40) = 0u; *(uint32_t *)(req + 48) = 1u;
+    GPU_SEND_CTRL(56, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && fb[0] == 0xBA && fb[1] == 0xDC && fb[2] == 0xFE, "partial TRANSFER_TO_HOST_2D OK");
+    cpu.fb_dirty = false;
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0104u;
+    *(uint32_t *)(req + 32) = 1u; *(uint32_t *)(req + 36) = 1u;
+    *(uint32_t *)(req + 40) = 1u;
+    GPU_SEND_CTRL(48, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.fb_dirty, "RESOURCE_FLUSH OK");
+
+    /* 6. cursorq UPDATE_CURSOR ack */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0300u;
+    uint8_t *dp1 = rv64_ram_ptr(&cpu, desc1, 32);
+    *(uint64_t *)(dp1 + 0) = req_pa; *(uint32_t *)(dp1 + 8) = 56; *(uint16_t *)(dp1 + 12) = 1u; *(uint16_t *)(dp1 + 14) = 1u;
+    *(uint64_t *)(dp1 + 16) = resp_pa; *(uint32_t *)(dp1 + 24) = 24; *(uint16_t *)(dp1 + 28) = 2u; *(uint16_t *)(dp1 + 30) = 0u;
+    memset(resp, 0, 24);
+    uint8_t *av1 = rv64_ram_ptr(&cpu, avail1, 20);
+    *(uint16_t *)(av1 + 4 + (aidx1 % 8) * 2) = 0;
+    aidx1++; *(uint16_t *)(av1 + 2) = aidx1;
+    rv64_phys_write(&cpu, gbase + 0x050, 4, 1);
+    CHECK(rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v) && v == RV64_IRQ_VIRTIO_GPU, "cursorq IRQ 6");
+    rv64_phys_write(&cpu, gbase + 0x064, 4, 1);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, RV64_IRQ_VIRTIO_GPU);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u, "cursorq UPDATE_CURSOR ack OK");
+
+    /* 7. Unknown command returns RESP_ERR_UNSPEC */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0999u;
+    GPU_SEND_CTRL(24, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1200u, "unknown gpu cmd returns ERR_UNSPEC");
+
+    /* 8. DETACH + UNREF + SET_SCANOUT(0) frees backing pool cleanly */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0107u; *(uint32_t *)(req + 24) = 1u;
+    GPU_SEND_CTRL(32, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.gpu.backing_used == 0u, "DETACH_BACKING freed pool");
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0102u; *(uint32_t *)(req + 24) = 1u;
+    GPU_SEND_CTRL(32, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.gpu.scanout_res_id == 0u, "UNREF cleared scanout");
+
+    #undef GPU_SEND_CTRL
+    printf("PASS: test_virtio_gpu_and_plic\n");
+}
+
 int main(void) {
     uint64_t ram_size = 2u * 1024u * 1024u;
     uint8_t *ram = (uint8_t *)calloc(1, (size_t)ram_size);
@@ -895,6 +1070,7 @@ int main(void) {
     test_virtio_net_and_plic(ram, ram_size);
     test_simple_framebuffer(ram, ram_size);
     test_virtio_input_and_plic(ram, ram_size);
+    test_virtio_gpu_and_plic(ram, ram_size);
     test_goldfish_rtc(ram, ram_size);
     test_builtin_sbi_and_timer(ram, ram_size);
     test_dcache_fencei_and_tlb_gen(ram, ram_size);

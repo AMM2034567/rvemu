@@ -767,12 +767,13 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=18");
+const worker = new Worker("worker.js?v=20");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
 let viewMode = "term"; // "term" | "fb" | "split"
 let fbImageData = null;
+let gpuActive = false;
 let lastVdbDirty = -1;
 let activeVdbMb = 0;
 let lastExportUrl = null;
@@ -850,7 +851,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "50.8 KB C→Wasm · dcache + blk + net + fb + input + rtc"
+    ? "61.8 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
@@ -872,7 +873,7 @@ function setArch(nextArch) {
   }
   ramSelect.value = is64 ? "128" : "64";
   mmioFooter.textContent = is64
-    ? "MMIO: Syscon 0x100000 · RTC 0x101000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000 · input 0x10004000/5000"
+    ? "MMIO: Syscon 0x100000 · RTC 0x101000 · CLINT 0x2000000 · PLIC 0xC000000 · UART 0x10000000 · blk 0x10001000/2000 · net 0x10003000 · input 0x10004000/5000 · gpu 0x10006000"
     : "MMIO: UART 0x10000000 · CLINT 0x11000000 · Syscon 0x11100000 · RAM 0x80000000";
   refreshCustomStatus();
 }
@@ -958,6 +959,8 @@ worker.onmessage = (ev) => {
       fbDot.classList.remove("hidden");
     }
   } else if (msg.type === "fb_frame") {
+    gpuActive = Boolean(msg.gpuActive);
+    viewFbBtn.title = gpuActive ? "Framebuffer (virtio-gpu 2D active)" : "Framebuffer (simple-framebuffer)";
     renderFbFrame(msg.width, msg.height, msg.buf);
   } else if (msg.type === "fs_result") {
     handleFsResult(msg);
@@ -1118,6 +1121,7 @@ async function bootCustom() {
       enableNet: true,
       enableFb: true,
       enableInput: true,
+      enableGpu: true,
       enableRtc: true,
       rngSeed: makeRngSeed(),
       fbWidth,
@@ -1271,6 +1275,7 @@ async function bootIsoFile(file) {
       enableNet: true,
       enableFb: true,
       enableInput: true,
+      enableGpu: true,
       enableRtc: true,
       rngSeed: makeRngSeed(),
       fbWidth,

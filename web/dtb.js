@@ -118,6 +118,7 @@
     enableNet = false,
     enableFb = false,
     enableInput = false,
+    enableGpu = false,
     enableRtc = false,
     rngSeed = null,
     fbWidth = 800,
@@ -287,6 +288,15 @@
       f.propU32("reg", 0, 0x10005000, 0, 0x1000);
       f.propU32("interrupt-parent", 2);
       f.propU32("interrupts", 5);
+      f.endNode();
+    }
+
+    if (enableGpu) {
+      f.beginNode("virtio_mmio@10006000");
+      f.propStr("compatible", "virtio,mmio");
+      f.propU32("reg", 0, 0x10006000, 0, 0x1000);
+      f.propU32("interrupt-parent", 2);
+      f.propU32("interrupts", 6);
       f.endNode();
     }
 

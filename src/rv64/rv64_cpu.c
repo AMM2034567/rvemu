@@ -569,6 +569,9 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
         input_attached[i] = cpu->input[i].attached;
         input_tablet[i] = cpu->input[i].is_tablet;
     }
+    bool gpu_attached = cpu->gpu.attached;
+    rv64_gpu_backing_t *gpu_pool = cpu->gpu.backing_pool;
+    uint32_t gpu_cap = cpu->gpu.backing_cap;
     uint8_t *fb = cpu->fb;
     uint64_t fb_size = cpu->fb_size;
     uint32_t fb_w = cpu->fb_width;
@@ -600,6 +603,9 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
         cpu->input[i].attached = input_attached[i];
         cpu->input[i].is_tablet = input_tablet[i];
     }
+    cpu->gpu.attached = gpu_attached;
+    cpu->gpu.backing_pool = gpu_pool;
+    cpu->gpu.backing_cap = gpu_cap;
     cpu->fb = fb;
     cpu->fb_size = fb_size;
     cpu->fb_width = fb_w;
@@ -617,6 +623,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     rv64_virtio_blk_reset_all(cpu);
     rv64_virtio_net_reset(cpu);
     rv64_virtio_input_reset_all(cpu);
+    rv64_virtio_gpu_reset(cpu);
     rv64_tlb_flush_all(cpu);
 
     cpu->pc = start_pc;
