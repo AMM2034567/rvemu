@@ -40,6 +40,7 @@ jobs:
       - name: Check JS & shell syntax
         run: |
           node --check web/dtb.js
+          node --check web/extfs.js
           node --check web/fzstd.js
           node --check web/iso.js
           node --check web/net.js

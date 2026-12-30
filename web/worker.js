@@ -1,7 +1,7 @@
 /* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64GC + Sv39 + 2x virtio-blk + virtio-net). */
 
 if (typeof importScripts === "function") {
-  importScripts("net.js?v=10");
+  importScripts("net.js?v=10", "extfs.js?v=1");
 }
 
 const RV32_RAM_BASE = 0x80000000;
@@ -384,13 +384,12 @@ async function readSectorsFromDb(key) {
     const tx = db.transaction(IDB_STORE, "readonly");
     const store = tx.objectStore(IDB_STORE);
     const range = IDBKeyRange.bound([key, 0], [key, Number.MAX_SAFE_INTEGER]);
-    const req = store.openCursor(range);
+    const req = store.getAll(range);
     req.onsuccess = () => {
-      const cur = req.result;
-      if (cur) {
-        const rec = cur.value;
+      const list = req.result || [];
+      for (let i = 0; i < list.length; i++) {
+        const rec = list[i];
         map.set(rec.sector, new Uint8Array(rec.data));
-        cur.continue();
       }
     };
     tx.oncomplete = () => resolve();
@@ -713,6 +712,189 @@ function flushNetRx() {
       break; // Guest has no free RX descriptors yet; retry later
     }
     netRxQueue.shift();
+  }
+}
+
+/* --- Pure-JS ext2/ext4 filesystem browser bridge over /dev/vdb --- */
+async function openVdbFsAdapter(vdbMb) {
+  const mb = vdbMb > 0 ? vdbMb : (vdbSizeBytes > 0 ? Math.round(vdbSizeBytes / (1024 * 1024)) : 0);
+  if (mb <= 0) throw new Error("No /dev/vdb slot selected (choose 64 MiB or larger first)");
+  const key = vdbKeyForMb(mb);
+  const isActive = key === vdbKey && vdbSizeBytes === mb * 1024 * 1024;
+  if (isActive) {
+    await flushVdbToDb();
+  }
+  const map = isActive ? vdbSectors : await readSectorsFromDb(key);
+  const dirtyWrite = new Set();
+  const dirtyDel = new Set();
+  const adapter = {
+    mb,
+    key,
+    isActive,
+    totalSectors: mb * 2048,
+    readSector(sec) {
+      return map.get(sec) || null;
+    },
+    writeSector(sec, data) {
+      if (isAllZeroSector(data)) {
+        map.delete(sec);
+        if (isActive) {
+          vdbPendingFlush.delete(sec);
+          vdbPendingDelete.add(sec);
+        } else {
+          dirtyWrite.delete(sec);
+          dirtyDel.add(sec);
+        }
+      } else {
+        const copy = data.slice(0);
+        map.set(sec, copy);
+        if (isActive) {
+          vdbPendingDelete.delete(sec);
+          vdbPendingFlush.add(sec);
+        } else {
+          dirtyDel.delete(sec);
+          dirtyWrite.add(sec);
+        }
+      }
+    },
+    async flush() {
+      if (isActive) {
+        await flushVdbToDb();
+        return;
+      }
+      if (dirtyWrite.size === 0 && dirtyDel.size === 0) return;
+      const db = await openCowDb();
+      await new Promise((resolve, reject) => {
+        const tx = db.transaction(IDB_STORE, "readwrite");
+        const store = tx.objectStore(IDB_STORE);
+        for (const sec of dirtyDel) store.delete([key, sec]);
+        for (const sec of dirtyWrite) {
+          const data = map.get(sec);
+          if (data) store.put({ disk: key, sector: sec, data: data.slice(0) });
+        }
+        tx.oncomplete = () => resolve();
+        tx.onerror = () => reject(tx.error);
+      });
+      dirtyWrite.clear();
+      dirtyDel.clear();
+    },
+  };
+  return adapter;
+}
+
+function buildFsListPayload(fs, path, mb, runningNow, message = "") {
+  if (!fs) {
+    return {
+      ok: true,
+      fsType: "none",
+      writable: false,
+      running: runningNow,
+      mb,
+      path: "/",
+      info: null,
+      items: [],
+      message,
+    };
+  }
+  const res = fs.listPath(path || "/");
+  return {
+    ok: true,
+    fsType: fs.info.fsType,
+    writable: fs.info.writable,
+    running: runningNow,
+    mb,
+    path: res.path,
+    info: fs.info,
+    items: res.items,
+    message,
+  };
+}
+
+let fsOpQueue = Promise.resolve();
+
+function handleFsMessage(msg) {
+  fsOpQueue = fsOpQueue.then(() => handleFsMessageImpl(msg), () => handleFsMessageImpl(msg));
+  return fsOpQueue;
+}
+
+async function handleFsMessageImpl(msg) {
+  const reqId = msg.reqId || 0;
+  try {
+    if (typeof rvemuExtFs === "undefined") {
+      throw new Error("extfs.js is not loaded");
+    }
+    const mb = msg.vdbMb || 0;
+    if (msg.type === "fs_list") {
+      const adapter = await openVdbFsAdapter(mb);
+      const fs = rvemuExtFs.openExtFs(adapter);
+      const payload = buildFsListPayload(fs, msg.path || "/", adapter.mb, running && adapter.isActive);
+      self.postMessage({ type: "fs_result", reqId, action: msg.type, ...payload });
+      return;
+    }
+    if (msg.type === "fs_read") {
+      const adapter = await openVdbFsAdapter(mb);
+      const fs = rvemuExtFs.openExtFs(adapter);
+      if (!fs) throw new Error("No ext2/ext4 filesystem found on /dev/vdb");
+      const maxBytes = msg.preview ? 65536 : 64 * 1024 * 1024;
+      const f = fs.readFileAt(msg.path, maxBytes);
+      const ab = f.bytes.buffer.byteLength === f.bytes.byteLength
+        ? f.bytes.buffer
+        : f.bytes.slice(0).buffer;
+      self.postMessage({
+        type: "fs_result",
+        reqId,
+        action: msg.type,
+        ok: true,
+        path: f.path,
+        name: f.name,
+        size: f.size,
+        preview: Boolean(msg.preview),
+        truncated: f.size > f.bytes.byteLength,
+        buf: ab,
+      }, [ab]);
+      return;
+    }
+    if (msg.type === "fs_write") {
+      const adapter = await openVdbFsAdapter(mb);
+      const fs = rvemuExtFs.openExtFs(adapter);
+      if (!fs) throw new Error("No ext2 filesystem found on /dev/vdb (format as ext2 first)");
+      fs.writeFileAt(msg.dirPath || "/", msg.name, new Uint8Array(msg.buf));
+      await adapter.flush();
+      const payload = buildFsListPayload(fs, msg.dirPath || "/", adapter.mb, running && adapter.isActive, `Uploaded ${msg.name}`);
+      self.postMessage({ type: "fs_result", reqId, action: msg.type, ...payload });
+      return;
+    }
+    if (msg.type === "fs_mkdir") {
+      const adapter = await openVdbFsAdapter(mb);
+      const fs = rvemuExtFs.openExtFs(adapter);
+      if (!fs) throw new Error("No ext2 filesystem found on /dev/vdb");
+      fs.mkdirAt(msg.dirPath || "/", msg.name);
+      await adapter.flush();
+      const payload = buildFsListPayload(fs, msg.dirPath || "/", adapter.mb, running && adapter.isActive, `Created folder ${msg.name}`);
+      self.postMessage({ type: "fs_result", reqId, action: msg.type, ...payload });
+      return;
+    }
+    if (msg.type === "fs_delete") {
+      const adapter = await openVdbFsAdapter(mb);
+      const fs = rvemuExtFs.openExtFs(adapter);
+      if (!fs) throw new Error("No ext2 filesystem found on /dev/vdb");
+      fs.removeAt(msg.dirPath || "/", msg.name);
+      await adapter.flush();
+      const payload = buildFsListPayload(fs, msg.dirPath || "/", adapter.mb, running && adapter.isActive, `Deleted ${msg.name}`);
+      self.postMessage({ type: "fs_result", reqId, action: msg.type, ...payload });
+      return;
+    }
+    if (msg.type === "fs_format_ext2") {
+      await wipeVdbOverlay(mb);
+      const adapter = await openVdbFsAdapter(mb);
+      const fs = rvemuExtFs.formatExt2(adapter, { label: msg.label || "vdb" });
+      await adapter.flush();
+      const payload = buildFsListPayload(fs, "/", adapter.mb, running && adapter.isActive, `Formatted /dev/vdb (${adapter.mb} MiB) as ext2`);
+      self.postMessage({ type: "fs_result", reqId, action: msg.type, ...payload });
+      return;
+    }
+  } catch (err) {
+    self.postMessage({ type: "fs_result", reqId, action: msg.type, ok: false, error: err.message || String(err) });
   }
 }
 
@@ -1175,6 +1357,15 @@ self.onmessage = async (ev) => {
       await exportVdb(msg.vdbMb || 0);
     } else if (msg.type === "import_vdb") {
       await importVdb(msg.file, msg.vdbMb || 0);
+    } else if (
+      msg.type === "fs_list" ||
+      msg.type === "fs_read" ||
+      msg.type === "fs_write" ||
+      msg.type === "fs_mkdir" ||
+      msg.type === "fs_delete" ||
+      msg.type === "fs_format_ext2"
+    ) {
+      await handleFsMessage(msg);
     } else if (msg.type === "net_connect") {
       initVnet();
       if (vnet) vnet.connectRelay(msg.url || "");

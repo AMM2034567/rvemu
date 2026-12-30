@@ -39,7 +39,7 @@
   - [x] `vdisk-select` 增加 `512 MiB` / `1 GiB` 选项（并记住上次选择）
   - [x] 增加 `Wipe vdb` 按钮（带确认弹窗，支持未启动时按当前档位直接清理 IndexedDB）
   - [x] 支持导出 / 导入虚拟盘镜像（稀疏 `Blob` 导出 `1 GiB` 不爆内存，流式导入跳过全零扇区并自动匹配容量档位）
-- [ ] **极简浏览器文件管理器**：方便往虚拟盘拖入或导出文件
+- [x] **极简浏览器文件管理器**（`web/extfs.js` 纯 JS 零依赖、零 Wasm 膨胀）：顶部 `Files…` 弹窗抽屉支持 **`ext2` 完整读写**（一键格式化、拖拽/选择上传、新建目录、删除、文本/二进制预览、下载）及 **`ext3/ext4` 安全只读浏览与下载**；已实测与真实 Alpine Linux 双向 `mount -t ext2 /dev/vdb` 互操作通过（含 `96 KiB` 单级间接块，`MOUNT_RC=0`，`store.getAll` 批量读防 `MessageChannel` 饥饿）
 
 ### 2. 图形界面与交互
 - [x] **一键桌面脚本 & 文档整理**（已固化到 [web/alpine-desktop.sh](web/alpine-desktop.sh) 与 README）

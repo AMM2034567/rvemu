@@ -53,6 +53,7 @@ web/
   index.html / style.css / app.js
   worker.js                # Web Worker（MessageChannel 零延迟调度 + FileReaderSync 懒加载）
   dtb.js                   # 纯 JS Flattened Device Tree (FDT/DTB) 生成器（含 riscv,isa-extensions）
+  extfs.js                 # 纯 JS ext2 读写+格式化 / ext3-ext4 只读驱动（驱动 Files… 文件浏览器）
   fzstd.js                 # 零依赖纯 JS zstd 解压器（MIT，8.4 KB，用于 EFI zboot-zstd）
   iso.js                   # ISO 9660 + Rock Ridge 解析 + gzip / zstd / EFI zboot / ELF64 扁平化
   input.js                 # DOM 键鼠 → Linux evdev 事件映射（105 键 + 绝对坐标）
@@ -98,7 +99,7 @@ TODO.md                    # 后续计划清单
 - 仅挂主磁盘无 initrd 时自动附加 `root=/dev/vda rw`。
 
 ### 3. 持久化存储
-- **`/dev/vdb`（默认启用）**：工具栏下拉可选 `64 / 128 / 256 / 512 MiB / 1 GiB`（记忆上次选择），写入的 512B 扇区异步刷入浏览器 IndexedDB（`rvemu-cow-v1`），刷新页面和重启浏览器均保留；写全零自动回收。支持 **`Export`**（稀疏 `Blob` 导出 `.img` 备份，1 GiB 不爆内存）、**`Import…`**（流式导入并跳过全零扇区，自动匹配档位）与 **`Wipe vdb`**。
+- **`/dev/vdb`（默认启用）**：工具栏下拉可选 `64 / 128 / 256 / 512 MiB / 1 GiB`（记忆上次选择），写入的 512B 扇区异步刷入浏览器 IndexedDB（`rvemu-cow-v1`），刷新页面和重启浏览器均保留；写全零自动回收。支持 **`Export`**（稀疏 `Blob` 导出 `.img` 备份，1 GiB 不爆内存）、**`Files…`**（纯 JS 文件浏览器：`ext2` 支持一键格式化、拖拽上传、新建目录、删除、预览与下载；`ext3`/`ext4` 安全只读浏览与下载）、**`Import…`**（流式导入并跳过全零扇区，自动匹配档位）与 **`Wipe vdb`**。
   - *(注：在 `Boot Custom` 且未挂载自定义磁盘 `/dev/vda` 时，Linux 内核会按探测顺序将 `/dev/vdb` 命名为 `/dev/vda`。)*
 - **`/dev/vda` CoW 覆盖层**：在 `Load Disk…` 模式下所有修改均写入 IndexedDB，可点击 **`Clear CoW`** 清空。
 

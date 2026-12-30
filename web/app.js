@@ -51,8 +51,32 @@ const bootargsInput = document.getElementById("bootargs-input");
 const vdbGroup = document.getElementById("vdb-group");
 const vdiskSelect = document.getElementById("vdisk-select");
 const btnExportVdb = document.getElementById("btn-export-vdb");
+const btnFilesVdb = document.getElementById("btn-files-vdb");
 const fileImportVdbInput = document.getElementById("file-import-vdb");
 const btnWipeVdb = document.getElementById("btn-wipe-vdb");
+
+const fsModal = document.getElementById("fs-modal");
+const fsTitle = document.getElementById("fs-title");
+const fsBadge = document.getElementById("fs-badge");
+const fsClose = document.getElementById("fs-close");
+const fsBanner = document.getElementById("fs-banner");
+const fsBreadcrumbs = document.getElementById("fs-breadcrumbs");
+const fsUp = document.getElementById("fs-up");
+const fsRefresh = document.getElementById("fs-refresh");
+const fsMkdir = document.getElementById("fs-mkdir");
+const fsUploadLbl = document.getElementById("fs-upload-lbl");
+const fsUploadInput = document.getElementById("fs-upload-input");
+const fsFormat = document.getElementById("fs-format");
+const fsMeta = document.getElementById("fs-meta");
+const fsListWrap = document.getElementById("fs-list-wrap");
+const fsDropHint = document.getElementById("fs-drop-hint");
+const fsList = document.getElementById("fs-list");
+const fsPreview = document.getElementById("fs-preview");
+const fsPreviewTitle = document.getElementById("fs-preview-title");
+const fsPreviewBody = document.getElementById("fs-preview-body");
+const fsPreviewDownload = document.getElementById("fs-preview-download");
+const fsPreviewClose = document.getElementById("fs-preview-close");
+const fsStatus = document.getElementById("fs-status");
 
 const VALID_VDB_SIZES = ["0", "64", "128", "256", "512", "1024"];
 const VALID_FB_MODES = ["640x480", "800x600", "1024x768", "1280x720"];
@@ -743,7 +767,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=17");
+const worker = new Worker("worker.js?v=18");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -815,6 +839,7 @@ function updateVdbControls() {
   const mb = parseInt(vdiskSelect.value, 10) || 0;
   const hasVdb = mb > 0;
   if (btnExportVdb) btnExportVdb.disabled = !hasVdb;
+  if (btnFilesVdb) btnFilesVdb.disabled = !hasVdb;
   if (btnWipeVdb) btnWipeVdb.disabled = !hasVdb;
 }
 
@@ -934,6 +959,8 @@ worker.onmessage = (ev) => {
     }
   } else if (msg.type === "fb_frame") {
     renderFbFrame(msg.width, msg.height, msg.buf);
+  } else if (msg.type === "fs_result") {
+    handleFsResult(msg);
   } else if (msg.type === "vdb_exported") {
     revokeLastExportUrl();
     const url = URL.createObjectURL(msg.blob);
@@ -1716,6 +1743,387 @@ vdiskSelect.addEventListener("change", () => {
     writeTerminal(`\r\n\x1b[36m[vdb] Selected ${mb > 0 ? `${mb} MiB sparse disk` : "No vdb"} (takes effect on next Boot / Reset)\x1b[0m\r\n`);
   }
 });
+
+/* --- /dev/vdb File Browser Controller --- */
+let fsReqSeq = 0;
+const fsPending = new Map();
+let fsCurrentPath = "/";
+let fsCurrentMb = 0;
+let fsWritable = false;
+let fsPreviewPath = "";
+
+function fsCall(msg, transfers = []) {
+  return new Promise((resolve, reject) => {
+    const reqId = ++fsReqSeq;
+    fsPending.set(reqId, { resolve, reject });
+    worker.postMessage({ ...msg, reqId }, transfers);
+  });
+}
+
+function handleFsResult(msg) {
+  const entry = fsPending.get(msg.reqId);
+  if (!entry) return;
+  fsPending.delete(msg.reqId);
+  if (msg.ok) entry.resolve(msg);
+  else entry.reject(new Error(msg.error || "Filesystem operation failed"));
+}
+
+function setFsStatus(text, kind = "") {
+  if (!fsStatus) return;
+  fsStatus.textContent = text;
+  fsStatus.className = kind ? `fs-status ${kind}` : "fs-status";
+}
+
+function formatBytes(n) {
+  if (n >= 1024 * 1024 * 1024) return (n / (1024 * 1024 * 1024)).toFixed(2) + " GiB";
+  if (n >= 1024 * 1024) return (n / (1024 * 1024)).toFixed(2) + " MiB";
+  if (n >= 1024) return (n / 1024).toFixed(1) + " KiB";
+  return `${n} B`;
+}
+
+function formatUnixTime(sec) {
+  if (!sec) return "—";
+  const d = new Date(sec * 1000);
+  const p = (v) => String(v).padStart(2, "0");
+  return `${d.getFullYear()}-${p(d.getMonth() + 1)}-${p(d.getDate())} ${p(d.getHours())}:${p(d.getMinutes())}`;
+}
+
+function joinFsPath(dir, name) {
+  return dir === "/" ? `/${name}` : `${dir}/${name}`;
+}
+
+function parentFsPath(p) {
+  if (!p || p === "/") return "/";
+  const parts = p.split("/").filter(Boolean);
+  parts.pop();
+  return "/" + parts.join("/");
+}
+
+function triggerBlobDownload(bytes, filename) {
+  const blob = new Blob([bytes], { type: "application/octet-stream" });
+  const url = URL.createObjectURL(blob);
+  const a = document.createElement("a");
+  a.href = url;
+  a.download = filename || "file.bin";
+  document.body.appendChild(a);
+  a.click();
+  a.remove();
+  setTimeout(() => URL.revokeObjectURL(url), 15000);
+}
+
+function renderFsState(res) {
+  fsCurrentMb = res.mb || fsCurrentMb;
+  fsCurrentPath = res.path || "/";
+  fsWritable = Boolean(res.writable);
+  fsTitle.textContent = `/dev/vdb Files (${fsCurrentMb} MiB)`;
+
+  // Badge
+  if (res.fsType === "ext2") {
+    fsBadge.textContent = "ext2 · R/W";
+    fsBadge.className = "fs-badge rw";
+  } else if (res.fsType === "ext3" || res.fsType === "ext4") {
+    fsBadge.textContent = `${res.fsType} · Read-Only`;
+    fsBadge.className = "fs-badge ro";
+  } else {
+    fsBadge.textContent = "Unformatted";
+    fsBadge.className = "fs-badge";
+  }
+
+  // Banner
+  const notes = [];
+  if (res.fsType === "ext3" || res.fsType === "ext4") {
+    notes.push(`${res.fsType} is opened read-only to prevent corruption. You can browse, preview, and download files; click "Format ext2" only if you want a browser-writable disk.`);
+  }
+  if (res.running && res.writable) {
+    notes.push("VM is running — avoid editing /dev/vdb while Linux has it mounted read-write (unmount or stop/reset first).");
+  }
+  if (notes.length > 0) {
+    fsBanner.textContent = notes.join(" ");
+    fsBanner.classList.remove("hidden");
+  } else {
+    fsBanner.classList.add("hidden");
+  }
+
+  // Action buttons
+  fsUp.disabled = fsCurrentPath === "/";
+  fsMkdir.disabled = !fsWritable;
+  fsUploadLbl.classList.toggle("hidden", !fsWritable);
+  fsFormat.classList.toggle("btn-primary", res.fsType === "none");
+  fsFormat.classList.toggle("btn-danger-ghost", res.fsType !== "none");
+
+  // Breadcrumbs
+  fsBreadcrumbs.textContent = "";
+  const parts = fsCurrentPath.split("/").filter(Boolean);
+  const addCrumb = (label, target) => {
+    const b = document.createElement("button");
+    b.type = "button";
+    b.className = "fs-crumb";
+    b.textContent = label;
+    b.addEventListener("click", () => fsNavigate(target));
+    fsBreadcrumbs.appendChild(b);
+  };
+  addCrumb("/", "/");
+  let acc = "";
+  for (let i = 0; i < parts.length; i++) {
+    const part = parts[i];
+    acc += `/${part}`;
+    if (i > 0) {
+      const sep = document.createElement("span");
+      sep.textContent = "/";
+      fsBreadcrumbs.appendChild(sep);
+    }
+    addCrumb(part, acc);
+  }
+
+  // Meta
+  if (res.info) {
+    const inf = res.info;
+    fsMeta.textContent = `Label: ${inf.label || "(none)"} · Used: ${formatBytes(inf.usedBytes)} / ${formatBytes(inf.totalBytes)} · Free: ${formatBytes(inf.freeBytes)} · Free inodes: ${inf.freeInodesCount} · Items: ${res.items.length}`;
+  } else {
+    fsMeta.textContent = "No ext2/ext4 filesystem detected on this /dev/vdb slot. Click \"Format ext2\" to initialize an empty writable disk.";
+  }
+
+  // List
+  fsList.textContent = "";
+  if (res.fsType === "none") {
+    const empty = document.createElement("div");
+    empty.className = "fs-empty";
+    empty.textContent = "Blank or unrecognized disk. Click \"Format ext2\" above to start dragging files in.";
+    fsList.appendChild(empty);
+  } else if (res.items.length === 0) {
+    const empty = document.createElement("div");
+    empty.className = "fs-empty";
+    empty.textContent = fsWritable ? "Folder is empty — drop files here or click Upload…." : "Folder is empty.";
+    fsList.appendChild(empty);
+  } else {
+    for (const item of res.items) {
+      const row = document.createElement("div");
+      row.className = `fs-row${item.type === "dir" ? " fs-row-dir" : ""}`;
+      const fullPath = joinFsPath(fsCurrentPath, item.name);
+
+      const nameBtn = document.createElement("button");
+      nameBtn.type = "button";
+      nameBtn.className = "fs-name-btn";
+      const icon = item.type === "dir" ? "📁" : item.type === "symlink" ? "🔗" : "📄";
+      nameBtn.textContent = `${icon} ${item.name}${item.type === "symlink" && item.linkTarget ? ` -> ${item.linkTarget}` : ""}`;
+      nameBtn.title = item.name;
+      nameBtn.addEventListener("click", () => {
+        if (item.type === "dir") fsNavigate(fullPath);
+        else if (item.type === "file") fsOpenPreview(fullPath, item.name, item.size);
+      });
+      row.appendChild(nameBtn);
+
+      const sz = document.createElement("span");
+      sz.className = "fs-col-mono";
+      sz.textContent = item.type === "dir" ? "—" : formatBytes(item.size);
+      row.appendChild(sz);
+
+      const md = document.createElement("span");
+      md.className = "fs-col-mono fs-hide-sm";
+      md.textContent = item.modeStr || "";
+      row.appendChild(md);
+
+      const mt = document.createElement("span");
+      mt.className = "fs-col-mono fs-hide-sm";
+      mt.textContent = formatUnixTime(item.mtime);
+      row.appendChild(mt);
+
+      const acts = document.createElement("div");
+      acts.className = "fs-row-actions";
+      if (item.type === "file") {
+        const dlBtn = document.createElement("button");
+        dlBtn.type = "button";
+        dlBtn.className = "btn fs-mini-btn";
+        dlBtn.textContent = "DL";
+        dlBtn.title = `Download ${item.name}`;
+        dlBtn.addEventListener("click", () => fsDownloadFile(fullPath, item.name));
+        acts.appendChild(dlBtn);
+      }
+      if (fsWritable && item.name !== "lost+found") {
+        const delBtn = document.createElement("button");
+        delBtn.type = "button";
+        delBtn.className = "btn btn-danger-ghost fs-mini-btn";
+        delBtn.textContent = "Del";
+        delBtn.title = `Delete ${item.name}`;
+        delBtn.addEventListener("click", () => fsDeleteEntry(item.name, item.type));
+        acts.appendChild(delBtn);
+      }
+      row.appendChild(acts);
+      fsList.appendChild(row);
+    }
+  }
+
+  if (res.message) setFsStatus(res.message, "ok");
+  else setFsStatus(res.fsType === "none" ? "Unformatted" : "Ready");
+}
+
+async function fsNavigate(targetPath) {
+  const mb = parseInt(vdiskSelect.value, 10) || 0;
+  if (mb <= 0) return;
+  setFsStatus("Loading…");
+  try {
+    const res = await fsCall({ type: "fs_list", vdbMb: mb, path: targetPath || "/" });
+    renderFsState(res);
+  } catch (err) {
+    setFsStatus(err.message, "err");
+  }
+}
+
+async function fsOpenPreview(fullPath, name, size) {
+  setFsStatus(`Loading preview: ${name}…`);
+  try {
+    const res = await fsCall({ type: "fs_read", vdbMb: fsCurrentMb, path: fullPath, preview: true });
+    const bytes = new Uint8Array(res.buf);
+    let hasNul = false;
+    for (let i = 0; i < Math.min(bytes.length, 4096); i++) {
+      if (bytes[i] === 0) { hasNul = true; break; }
+    }
+    fsPreviewPath = fullPath;
+    fsPreviewTitle.textContent = `${name} (${formatBytes(size)}${res.truncated ? ", showing first 64 KiB" : ""})`;
+    if (hasNul) {
+      const hex = [];
+      for (let i = 0; i < Math.min(bytes.length, 256); i++) {
+        hex.push(bytes[i].toString(16).padStart(2, "0"));
+      }
+      fsPreviewBody.textContent = `[Binary file — hex head]\n${hex.join(" ")}`;
+    } else {
+      fsPreviewBody.textContent = new TextDecoder("utf-8", { fatal: false }).decode(bytes);
+    }
+    fsPreview.classList.remove("hidden");
+    setFsStatus(`Previewing ${name}`);
+  } catch (err) {
+    setFsStatus(err.message, "err");
+  }
+}
+
+async function fsDownloadFile(fullPath, name) {
+  setFsStatus(`Reading ${name}…`);
+  try {
+    const res = await fsCall({ type: "fs_read", vdbMb: fsCurrentMb, path: fullPath, preview: false });
+    triggerBlobDownload(res.buf, name);
+    setFsStatus(`Downloaded ${name} (${formatBytes(res.size)})`, "ok");
+  } catch (err) {
+    setFsStatus(err.message, "err");
+  }
+}
+
+async function fsUploadFiles(fileList) {
+  if (!fsWritable) {
+    setFsStatus("Filesystem is read-only — format as ext2 first to upload.", "err");
+    return;
+  }
+  const files = Array.from(fileList || []);
+  if (files.length === 0) return;
+  let lastRes = null;
+  try {
+    for (const f of files) {
+      setFsStatus(`Uploading ${f.name} (${formatBytes(f.size)})…`);
+      const ab = await f.arrayBuffer();
+      lastRes = await fsCall({ type: "fs_write", vdbMb: fsCurrentMb, dirPath: fsCurrentPath, name: f.name, buf: ab }, [ab]);
+    }
+    if (lastRes) {
+      lastRes.message = files.length === 1 ? `Uploaded ${files[0].name}` : `Uploaded ${files.length} files`;
+      renderFsState(lastRes);
+    }
+  } catch (err) {
+    setFsStatus(err.message, "err");
+  }
+}
+
+async function fsDeleteEntry(name, type) {
+  if (!confirm(`Delete ${type === "dir" ? "empty folder" : "file"} "${name}" from ${fsCurrentPath}?`)) return;
+  setFsStatus(`Deleting ${name}…`);
+  try {
+    const res = await fsCall({ type: "fs_delete", vdbMb: fsCurrentMb, dirPath: fsCurrentPath, name });
+    renderFsState(res);
+  } catch (err) {
+    setFsStatus(err.message, "err");
+  }
+}
+
+function openFsModal() {
+  const mb = parseInt(vdiskSelect.value, 10) || 0;
+  if (mb <= 0) return;
+  fsPreview.classList.add("hidden");
+  fsModal.classList.remove("hidden");
+  fsCurrentPath = "/";
+  fsNavigate("/");
+}
+
+function closeFsModal() {
+  fsModal.classList.add("hidden");
+  fsPreview.classList.add("hidden");
+  focusTerminal();
+}
+
+if (btnFilesVdb && fsModal) {
+  btnFilesVdb.addEventListener("click", openFsModal);
+  fsClose.addEventListener("click", closeFsModal);
+  fsModal.addEventListener("click", (ev) => {
+    if (ev.target === fsModal) closeFsModal();
+  });
+  document.addEventListener("keydown", (ev) => {
+    if (ev.key === "Escape" && !fsModal.classList.contains("hidden")) {
+      ev.preventDefault();
+      closeFsModal();
+    }
+  });
+  fsUp.addEventListener("click", () => fsNavigate(parentFsPath(fsCurrentPath)));
+  fsRefresh.addEventListener("click", () => fsNavigate(fsCurrentPath));
+  fsMkdir.addEventListener("click", async () => {
+    if (!fsWritable) return;
+    const name = prompt("New folder name:");
+    if (!name || !name.trim()) return;
+    try {
+      const res = await fsCall({ type: "fs_mkdir", vdbMb: fsCurrentMb, dirPath: fsCurrentPath, name: name.trim() });
+      renderFsState(res);
+    } catch (err) {
+      setFsStatus(err.message, "err");
+    }
+  });
+  fsUploadInput.addEventListener("change", async () => {
+    await fsUploadFiles(fsUploadInput.files);
+    fsUploadInput.value = "";
+  });
+  fsFormat.addEventListener("click", async () => {
+    const mb = parseInt(vdiskSelect.value, 10) || 0;
+    if (mb <= 0) return;
+    if (!confirm(`Format /dev/vdb (${mb} MiB) as a clean ext2 filesystem? All existing data in this slot will be erased.`)) return;
+    setFsStatus(`Formatting ${mb} MiB /dev/vdb as ext2…`);
+    fsPreview.classList.add("hidden");
+    try {
+      const res = await fsCall({ type: "fs_format_ext2", vdbMb: mb, label: "vdb" });
+      renderFsState(res);
+    } catch (err) {
+      setFsStatus(err.message, "err");
+    }
+  });
+  fsPreviewClose.addEventListener("click", () => fsPreview.classList.add("hidden"));
+  fsPreviewDownload.addEventListener("click", () => {
+    if (fsPreviewPath) fsDownloadFile(fsPreviewPath, fsPreviewPath.split("/").pop() || "file");
+  });
+  fsListWrap.addEventListener("dragover", (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    fsListWrap.classList.add("dragover");
+    fsDropHint.classList.remove("hidden");
+  });
+  fsListWrap.addEventListener("dragleave", (ev) => {
+    if (!fsListWrap.contains(ev.relatedTarget)) {
+      fsListWrap.classList.remove("dragover");
+      fsDropHint.classList.add("hidden");
+    }
+  });
+  fsListWrap.addEventListener("drop", async (ev) => {
+    ev.preventDefault();
+    ev.stopPropagation();
+    fsListWrap.classList.remove("dragover");
+    fsDropHint.classList.add("hidden");
+    if (ev.dataTransfer && ev.dataTransfer.files && ev.dataTransfer.files.length > 0) {
+      await fsUploadFiles(ev.dataTransfer.files);
+    }
+  });
+}
 
 btnExportVdb.addEventListener("click", () => {
   const mb = parseInt(vdiskSelect.value, 10) || 0;
