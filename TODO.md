@@ -49,6 +49,7 @@
   - ISO 模式下先 `mount -o remount,size=380M /` 再装大包；`xorg.conf` 禁用 `glx` / `glamoregl` 并走 `fbdev`
 - [x] **Framebuffer 体验优化**：支持分辨率切换（`640×480` / `800×600` / `1024×768` / `1280×720`，`localStorage` 记忆，显存扩至 4 MiB，`emu_fb_set_mode` 边界校验）与全屏按钮（`⛶`，`#fb-wrap:fullscreen` 保持等比与 1:1 绝对坐标鼠标映射）；实测 Alpine `1024×768` (`stride=4096`) + 全屏进出均通过，`web/rv64emu.wasm` **50.8 KB**
 - [x] **GUI Phase 3：`virtio-gpu` 2D**（`src/rv64/rv64_virtio_gpu.c`，`0x10006000`，IRQ `6`，Device ID `16`，零 `malloc` 4096 项 `backing_pool` + 共用 4 MiB `g_fb` + `cursorq` 独立硬件光标叠加层；已修复 Virtio 1.2 `SHM_LEN_LOW/HIGH=0xFFFFFFFF`；内置浏览器实测裸机彩条 DEMO、`cursorq` 半透明硬件光标（`UPDATE_CURSOR` / `MOVE_CURSOR` 零 `fb_dirty`）+ Alpine 3.25.1 `virtio_gpu` DRM `card1`/`renderD128`/`fb1` + 禁用 `simpledrm` 独立驱动 `tty1` + **免 `xf86-video-fbdev` 跑通 Xorg `modesetting` + `ShadowFB` + JWM 桌面与键鼠交互（零 `(EE)`）**，`web/rv64emu.wasm` **63.7 KB**）
+  - [ ] **验证 Linux 内核 → `cursorq` 链路**：Alpine edge Xorg `modesetting`（无 `glamor` / 无 `atomic`）实测三组配置（默认 `ShadowFB "true"`、`ShadowFB "false" + SWcursor "false"`、加 `Atomic "true"`）均报 `Atomic modesetting not supported` 且 `plane[36]: plane-1` 保持 `crtc=(null), fb=0`（仍画软光标进 `plane-0`）；后续用 `modetest` 直接向 DRM cursor plane 提交或测支持 universal planes 的 Wayland compositor（如 `weston`/`cage`）
 - [x] 修复 `#terminal-wrap` 在自动化 `keyboard.type()` 下双打字符的问题（为 `keydown` → 同窗口 `input` 增加 50ms 精确去重，兼容手机软键盘/IME/连击与 `Enter`/`Backspace`）
 - [x] 修复从 `FB` 点击 `Term`（`#view-term`）切回终端后丢焦点导致打字无响应的问题（点击后调用 `focusTerminal()`，已实测 `activeElement.id === "term-input"`）
 - [ ] Canvas 输入增强：检查 `Shift`/组合键与手机触摸拖拽体验
@@ -76,7 +77,10 @@
 - [ ] 完善独立 **OpenSBI** BIOS 引导链路与回归测试
 
 ### 5. 性能与工程质量
+- [ ] **RV64GC 性能优化路线图**（痛点：重负载如 Alpine 装 `llvm23-libs`、Debian `depmod -a`、Arch `systemd` 冷启动仍较慢）
+  - [ ] **阶段 1 — Profiling 与低风险止血**：给原生 `rv64emu.exe` 加编译期统计开关（`dcache` 命中率、`i/r/w_tlb` miss 率、`tlb_gen` / `icache_gen` 刷新次数、Top 20 指令/热点基本块）；修复单页 `SFENCE.VMA vaddr` 直接 `icache_gen++` 全量清空 `dcache`（[rv64_mmu.c](src/rv64/rv64_mmu.c)）、排查 `MRET` 全量刷 TLB（[rv64_cpu.c](src/rv64/rv64_cpu.c)）及引入轻量 ASID 标签
+  - [ ] **阶段 2 — 解释器提速（预计 1.5×–2.5×）**：将大 `switch` 拆为 Wasm `musttail` 尾调用线程化分派（tail-call dispatch），并尝试高频基础块 / superblock 融合
+  - [ ] **阶段 3 — 终极提速（预计 5×–10×）**：评估在 Worker 内手搓微型动态二进制翻译（**Wasm JIT**），将热点 RV64 基本块编译为 Wasm 模块交给 TurboFan 执行
 - [ ] **手机端性能优化**：进一步降低每指令开销，提升冷启动速度
-- [ ] 评估更激进的解释器 / 动态翻译优化（superblock / Wasm JIT 实验）
 - [x] 清理 Windows MSVC 编译 `tests/test_rv64.c`、`src/rv64/main_cli.c` 时的 `strcpy` / `fopen` 弃用警告（`memcpy` + `_MSC_VER` `fopen_s` 封装）
 - [ ] 升级 `.github/workflows/pages.yml` 中的 Actions，消除 `Node.js 20 is deprecated` 提示
