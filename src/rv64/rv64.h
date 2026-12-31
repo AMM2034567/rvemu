@@ -32,6 +32,7 @@ extern "C" {
 #define RV64_VIRTIO_GPU_SIZE   0x00001000ull
 #define RV64_GPU_MAX_RESOURCES 16u
 #define RV64_GPU_MAX_BACKING   4096u
+#define RV64_GPU_CURSOR_MAX    64u
 #define RV64_FB_BASE           0x40000000ull
 #define RV64_FB_DEFAULT_W      800u
 #define RV64_FB_DEFAULT_H      600u
@@ -308,6 +309,19 @@ typedef struct {
     uint32_t scanout_w;
     uint32_t scanout_h;
 
+    /* Hardware cursor overlay (cursorq, up to 64x64 RGBA) */
+    uint8_t *cursor_rgba;
+    bool cursor_visible;
+    bool cursor_img_dirty;
+    bool cursor_pos_dirty;
+    uint32_t cursor_res_id;
+    int32_t cursor_x;
+    int32_t cursor_y;
+    uint32_t cursor_hot_x;
+    uint32_t cursor_hot_y;
+    uint32_t cursor_w;
+    uint32_t cursor_h;
+
     rv64_gpu_resource_t resources[RV64_GPU_MAX_RESOURCES];
     rv64_virtio_queue_t queues[2]; /* 0 = controlq, 1 = cursorq */
 } rv64_virtio_gpu_t;
@@ -554,6 +568,7 @@ void rv64_virtio_input_write(rv64_state_t *cpu, uint32_t slot, uint32_t offset, 
 
 /* Virtio-MMIO v2 GPU (2D) interface */
 void rv64_attach_gpu(rv64_state_t *cpu, rv64_gpu_backing_t *pool, uint32_t cap);
+void rv64_attach_gpu_cursor(rv64_state_t *cpu, uint8_t *cursor_rgba);
 void rv64_virtio_gpu_reset(rv64_state_t *cpu);
 uint32_t rv64_virtio_gpu_read(rv64_state_t *cpu, uint32_t offset, uint32_t size);
 void rv64_virtio_gpu_write(rv64_state_t *cpu, uint32_t offset, uint32_t size, uint32_t val);

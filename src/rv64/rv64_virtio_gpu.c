@@ -120,15 +120,29 @@ void rv64_attach_gpu(rv64_state_t *cpu, rv64_gpu_backing_t *pool, uint32_t cap) 
     cpu->gpu.attached = (pool != NULL && cap > 0u);
 }
 
+void rv64_attach_gpu_cursor(rv64_state_t *cpu, uint8_t *cursor_rgba) {
+    cpu->gpu.cursor_rgba = cursor_rgba;
+    if (cursor_rgba) {
+        rv64_memzero(cursor_rgba, (size_t)RV64_GPU_CURSOR_MAX * RV64_GPU_CURSOR_MAX * 4u);
+    }
+}
+
 void rv64_virtio_gpu_reset(rv64_state_t *cpu) {
     rv64_virtio_gpu_t *g = &cpu->gpu;
     bool attached = g->attached;
     rv64_gpu_backing_t *pool = g->backing_pool;
     uint32_t cap = g->backing_cap;
+    uint8_t *cursor_rgba = g->cursor_rgba;
     rv64_memzero(g, sizeof(*g));
     g->attached = attached;
     g->backing_pool = pool;
     g->backing_cap = cap;
+    g->cursor_rgba = cursor_rgba;
+    if (cursor_rgba) {
+        rv64_memzero(cursor_rgba, (size_t)RV64_GPU_CURSOR_MAX * RV64_GPU_CURSOR_MAX * 4u);
+        g->cursor_img_dirty = true;
+        g->cursor_pos_dirty = true;
+    }
     rv64_plic_set_irq(cpu, RV64_IRQ_VIRTIO_GPU, false);
 }
 
@@ -398,6 +412,95 @@ static uint32_t gpu_write_resp_hdr(rv64_state_t *cpu, const gpu_sg_t *ins, uint3
     return sg_write(cpu, ins, n_in, 0, resp, sizeof(resp));
 }
 
+/* Convert one 32-bpp source pixel to straight RGBA ([R, G, B, A]) preserving alpha for cursor overlay */
+static inline void gpu_swizzle_cursor_rgba(uint32_t fmt, const uint8_t *src, uint8_t *dst) {
+    uint8_t r = 0, g = 0, b = 0, a = 0xFFu;
+    switch (fmt) {
+    case VIRTIO_GPU_FORMAT_B8G8R8A8_UNORM: b = src[0]; g = src[1]; r = src[2]; a = src[3]; break;
+    case VIRTIO_GPU_FORMAT_B8G8R8X8_UNORM: b = src[0]; g = src[1]; r = src[2]; a = 0xFFu;  break;
+    case VIRTIO_GPU_FORMAT_A8R8G8B8_UNORM: a = src[0]; r = src[1]; g = src[2]; b = src[3]; break;
+    case VIRTIO_GPU_FORMAT_X8R8G8B8_UNORM: a = 0xFFu;  r = src[1]; g = src[2]; b = src[3]; break;
+    case VIRTIO_GPU_FORMAT_R8G8B8A8_UNORM: r = src[0]; g = src[1]; b = src[2]; a = src[3]; break;
+    case VIRTIO_GPU_FORMAT_R8G8B8X8_UNORM: r = src[0]; g = src[1]; b = src[2]; a = 0xFFu;  break;
+    case VIRTIO_GPU_FORMAT_A8B8G8R8_UNORM: a = src[0]; b = src[1]; g = src[2]; r = src[3]; break;
+    case VIRTIO_GPU_FORMAT_X8B8G8R8_UNORM: a = 0xFFu;  b = src[1]; g = src[2]; r = src[3]; break;
+    default:                               b = src[0]; g = src[1]; r = src[2]; a = src[3]; break;
+    }
+    dst[0] = r;
+    dst[1] = g;
+    dst[2] = b;
+    dst[3] = a;
+}
+
+static GPU_NOINLINE void gpu_handle_cursor(rv64_state_t *cpu, const gpu_sg_t *outs, uint32_t n_out) {
+    rv64_virtio_gpu_t *g = &cpu->gpu;
+    uint8_t cmd_buf[56];
+    if (sg_read(cpu, outs, n_out, 0, cmd_buf, sizeof(cmd_buf)) < 40u) {
+        return;
+    }
+    uint32_t cmd = rd_le32(cmd_buf + 0);
+    uint32_t scanout_id = rd_le32(cmd_buf + 24);
+    if (scanout_id != 0u) return;
+    int32_t cx = (int32_t)rd_le32(cmd_buf + 28);
+    int32_t cy = (int32_t)rd_le32(cmd_buf + 32);
+
+    if (cmd == VIRTIO_GPU_CMD_MOVE_CURSOR) {
+        g->cursor_x = cx;
+        g->cursor_y = cy;
+        g->cursor_pos_dirty = true;
+        return;
+    }
+
+    if (cmd != VIRTIO_GPU_CMD_UPDATE_CURSOR) return;
+    if (sg_read(cpu, outs, n_out, 0, cmd_buf, sizeof(cmd_buf)) < sizeof(cmd_buf)) return;
+
+    uint32_t res_id = rd_le32(cmd_buf + 40);
+    uint32_t hot_x = rd_le32(cmd_buf + 44);
+    uint32_t hot_y = rd_le32(cmd_buf + 48);
+
+    g->cursor_x = cx;
+    g->cursor_y = cy;
+    g->cursor_hot_x = hot_x;
+    g->cursor_hot_y = hot_y;
+    g->cursor_pos_dirty = true;
+
+    if (res_id == 0u) {
+        g->cursor_visible = false;
+        g->cursor_res_id = 0u;
+        g->cursor_img_dirty = true;
+        return;
+    }
+
+    rv64_gpu_resource_t *res = gpu_find_res(g, res_id);
+    if (!res || !g->cursor_rgba || res->backing_count == 0u) {
+        return;
+    }
+
+    uint32_t cw = res->width <= RV64_GPU_CURSOR_MAX ? res->width : RV64_GPU_CURSOR_MAX;
+    uint32_t ch = res->height <= RV64_GPU_CURSOR_MAX ? res->height : RV64_GPU_CURSOR_MAX;
+    uint8_t row_buf[RV64_GPU_CURSOR_MAX * 4u];
+    uint32_t hint_idx = 0;
+    uint64_t hint_off = 0;
+
+    rv64_memzero(g->cursor_rgba, (size_t)RV64_GPU_CURSOR_MAX * RV64_GPU_CURSOR_MAX * 4u);
+    for (uint32_t row = 0; row < ch; ++row) {
+        uint64_t src_off = (uint64_t)row * res->width * 4ull;
+        if (!gpu_backing_read(cpu, res, src_off, row_buf, cw * 4u, &hint_idx, &hint_off)) {
+            return;
+        }
+        uint8_t *dst = g->cursor_rgba + (size_t)row * cw * 4u;
+        for (uint32_t x = 0; x < cw; ++x) {
+            gpu_swizzle_cursor_rgba(res->format, row_buf + x * 4u, dst + x * 4u);
+        }
+    }
+
+    g->cursor_res_id = res_id;
+    g->cursor_w = cw;
+    g->cursor_h = ch;
+    g->cursor_visible = true;
+    g->cursor_img_dirty = true;
+}
+
 static GPU_NOINLINE uint32_t gpu_handle_ctrl(rv64_state_t *cpu, const gpu_sg_t *outs, uint32_t n_out,
                                 const gpu_sg_t *ins, uint32_t n_in) {
     rv64_virtio_gpu_t *g = &cpu->gpu;
@@ -469,6 +572,11 @@ static GPU_NOINLINE uint32_t gpu_handle_ctrl(rv64_state_t *cpu, const gpu_sg_t *
         }
         if (g->scanout_res_id == res_id) {
             g->scanout_res_id = 0;
+        }
+        if (g->cursor_res_id == res_id) {
+            g->cursor_res_id = 0;
+            g->cursor_visible = false;
+            g->cursor_img_dirty = true;
         }
         gpu_detach_backing(g, res);
         rv64_memzero(res, sizeof(*res));
@@ -654,11 +762,13 @@ static void virtio_gpu_notify(rv64_state_t *cpu, uint32_t qidx) {
         uint32_t written = 0;
         if (qidx == 0u) {
             written = gpu_handle_ctrl(cpu, outs, n_out, ins, n_in);
-        } else if (n_in > 0) {
-            /* cursorq: acknowledge cleanly (software cursor active) */
-            uint8_t hdr[GPU_CTRL_HDR_SIZE];
-            if (sg_read(cpu, outs, n_out, 0, hdr, sizeof(hdr)) == sizeof(hdr)) {
-                written = gpu_write_resp_hdr(cpu, ins, n_in, VIRTIO_GPU_RESP_OK_NODATA, hdr);
+        } else {
+            gpu_handle_cursor(cpu, outs, n_out);
+            if (n_in > 0) {
+                uint8_t hdr[GPU_CTRL_HDR_SIZE];
+                if (sg_read(cpu, outs, n_out, 0, hdr, sizeof(hdr)) == sizeof(hdr)) {
+                    written = gpu_write_resp_hdr(cpu, ins, n_in, VIRTIO_GPU_RESP_OK_NODATA, hdr);
+                }
             }
         }
 

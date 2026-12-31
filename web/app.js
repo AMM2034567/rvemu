@@ -2,7 +2,10 @@
 
 const workspaceEl = document.getElementById("workspace");
 const fbWrap = document.getElementById("fb-wrap");
+const fbStage = document.getElementById("fb-stage");
 const fbCanvas = document.getElementById("fb-canvas");
+const fbCursor = document.getElementById("fb-cursor");
+const fbCursorCtx = fbCursor ? fbCursor.getContext("2d") : null;
 const fbCtx = fbCanvas ? fbCanvas.getContext("2d") : null;
 const fbResSelect = document.getElementById("fb-res-select");
 const viewGroup = document.getElementById("view-group");
@@ -767,13 +770,55 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=20");
+const worker = new Worker("worker.js?v=21");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
 let viewMode = "term"; // "term" | "fb" | "split"
 let fbImageData = null;
 let gpuActive = false;
+let gpuCursorVisible = false;
+let gpuCursorW = 0;
+let gpuCursorH = 0;
+let gpuCursorHotX = 0;
+let gpuCursorHotY = 0;
+
+function updateGpuCursorPos(visible, x, y, hotX, hotY) {
+  gpuCursorVisible = Boolean(visible);
+  gpuCursorHotX = hotX || 0;
+  gpuCursorHotY = hotY || 0;
+  if (!fbCursor || !fbCanvas) return;
+  if (!gpuCursorVisible || gpuCursorW <= 0 || gpuCursorH <= 0) {
+    fbCursor.classList.add("hidden");
+    fbCanvas.style.cursor = "default";
+    return;
+  }
+  const fbW = fbCanvas.width || 800;
+  const fbH = fbCanvas.height || 600;
+  fbCursor.style.left = `${((x - gpuCursorHotX) / fbW) * 100}%`;
+  fbCursor.style.top = `${((y - gpuCursorHotY) / fbH) * 100}%`;
+  fbCursor.style.width = `${(gpuCursorW / fbW) * 100}%`;
+  fbCursor.style.height = `${(gpuCursorH / fbH) * 100}%`;
+  fbCursor.classList.remove("hidden");
+  fbCanvas.style.cursor = "none";
+}
+
+function updateGpuCursorImg(msg) {
+  if (!fbCursor || !fbCursorCtx) return;
+  if (!msg.visible || !msg.buf || msg.width <= 0 || msg.height <= 0) {
+    gpuCursorW = 0;
+    gpuCursorH = 0;
+    updateGpuCursorPos(false, 0, 0, 0, 0);
+    return;
+  }
+  gpuCursorW = msg.width;
+  gpuCursorH = msg.height;
+  fbCursor.width = msg.width;
+  fbCursor.height = msg.height;
+  const img = new ImageData(new Uint8ClampedArray(msg.buf), msg.width, msg.height);
+  fbCursorCtx.putImageData(img, 0, 0);
+  updateGpuCursorPos(true, msg.x || 0, msg.y || 0, msg.hotX || 0, msg.hotY || 0);
+}
 let lastVdbDirty = -1;
 let activeVdbMb = 0;
 let lastExportUrl = null;
@@ -810,7 +855,7 @@ function renderFbFrame(width, height, buf) {
   if (fbCanvas.width !== width || fbCanvas.height !== height || !fbImageData) {
     fbCanvas.width = width;
     fbCanvas.height = height;
-    fbCanvas.style.aspectRatio = `${width} / ${height}`;
+    if (fbStage) fbStage.style.aspectRatio = `${width} / ${height}`;
     fbImageData = fbCtx.createImageData(width, height);
   }
   const src = new Uint8Array(buf);
@@ -851,7 +896,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "61.8 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
+    ? "63.7 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
@@ -962,6 +1007,10 @@ worker.onmessage = (ev) => {
     gpuActive = Boolean(msg.gpuActive);
     viewFbBtn.title = gpuActive ? "Framebuffer (virtio-gpu 2D active)" : "Framebuffer (simple-framebuffer)";
     renderFbFrame(msg.width, msg.height, msg.buf);
+  } else if (msg.type === "gpu_cursor_img") {
+    updateGpuCursorImg(msg);
+  } else if (msg.type === "gpu_cursor_pos") {
+    updateGpuCursorPos(msg.visible, msg.x, msg.y, msg.hotX, msg.hotY);
   } else if (msg.type === "fs_result") {
     handleFsResult(msg);
   } else if (msg.type === "vdb_exported") {

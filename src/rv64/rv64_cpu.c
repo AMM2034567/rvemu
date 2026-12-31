@@ -572,6 +572,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     bool gpu_attached = cpu->gpu.attached;
     rv64_gpu_backing_t *gpu_pool = cpu->gpu.backing_pool;
     uint32_t gpu_cap = cpu->gpu.backing_cap;
+    uint8_t *gpu_cursor = cpu->gpu.cursor_rgba;
     uint8_t *fb = cpu->fb;
     uint64_t fb_size = cpu->fb_size;
     uint32_t fb_w = cpu->fb_width;
@@ -606,6 +607,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     cpu->gpu.attached = gpu_attached;
     cpu->gpu.backing_pool = gpu_pool;
     cpu->gpu.backing_cap = gpu_cap;
+    cpu->gpu.cursor_rgba = gpu_cursor;
     cpu->fb = fb;
     cpu->fb_size = fb_size;
     cpu->fb_width = fb_w;

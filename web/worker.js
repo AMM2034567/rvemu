@@ -945,7 +945,43 @@ function flushInputEvents() {
   }
 }
 
+function maybeSendGpuCursor(force = false) {
+  if (arch !== "rv64" || !wasm64 || !wasm64.emu_gpu_cursor_ptr) return;
+  const imgDirty = Boolean(wasm64.emu_gpu_cursor_take_img_dirty());
+  const posDirty = Boolean(wasm64.emu_gpu_cursor_take_pos_dirty());
+  if (!force && !imgDirty && !posDirty) return;
+  if (!fbActive) return;
+
+  const visible = Boolean(wasm64.emu_gpu_cursor_visible());
+  const w = wasm64.emu_gpu_cursor_w();
+  const h = wasm64.emu_gpu_cursor_h();
+  const hotX = wasm64.emu_gpu_cursor_hot_x();
+  const hotY = wasm64.emu_gpu_cursor_hot_y();
+  const x = wasm64.emu_gpu_cursor_x();
+  const y = wasm64.emu_gpu_cursor_y();
+
+  if (force || imgDirty) {
+    if (visible && w > 0 && h > 0) {
+      const byteLen = w * h * 4;
+      const ptr = wasm64.emu_gpu_cursor_ptr();
+      const copy = new Uint8Array(byteLen);
+      copy.set(new Uint8Array(wasm64.memory.buffer, ptr, byteLen));
+      self.postMessage({
+        type: "gpu_cursor_img",
+        visible: true, width: w, height: h, hotX, hotY, x, y,
+        buf: copy.buffer,
+      }, [copy.buffer]);
+      return;
+    }
+    self.postMessage({ type: "gpu_cursor_img", visible: false, width: 0, height: 0, hotX: 0, hotY: 0, x: 0, y: 0, buf: null });
+    return;
+  }
+
+  self.postMessage({ type: "gpu_cursor_pos", visible, x, y, hotX, hotY });
+}
+
 function maybeSendFbFrame(force = false) {
+  maybeSendGpuCursor(force);
   if (arch !== "rv64" || !wasm64 || !wasm64.emu_fb_ptr) return;
   const now = performance.now();
   if (!force && now - fbLastSendMs < 33) return;
@@ -977,7 +1013,7 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=18");
+      const resp = await fetch("rv64emu.wasm?v=19");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
@@ -1109,6 +1145,7 @@ function loadAndReset() {
     if (wasm.emu_gpu_attach) {
       wasm.emu_gpu_attach(1);
     }
+    self.postMessage({ type: "gpu_cursor_img", visible: false, width: 0, height: 0, hotX: 0, hotY: 0, x: 0, y: 0, buf: null });
     if (wasm.emu_rtc_set_ns) {
       const ns = BigInt(Date.now()) * 1000000n;
       wasm.emu_rtc_set_ns(Number(ns & 0xffffffffn) >>> 0, Number(ns >> 32n) >>> 0);

@@ -4,7 +4,7 @@
 
 - **在线体验**：https://amm2034567.github.io/rvemu/
 - **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
-- **`web/rv64emu.wasm`**：**61.8 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + `virtio-gpu` 2D + 双 `virtio-input`）
+- **`web/rv64emu.wasm`**：**63.7 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB + 预解码 `dcache` + PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + `virtio-gpu` 2D（含 `cursorq` 硬件光标叠加层）+ 双 `virtio-input`）
 
 ## 已实测跑通的系统
 
@@ -39,7 +39,7 @@ src/
     rv64_virtio_blk.c      # 双槽位 virtio-mmio v2 块设备（/dev/vda, /dev/vdb）
     rv64_virtio_net.c      # virtio-mmio v2 网卡
     rv64_virtio_input.c    # 双槽位 virtio-mmio v2 输入设备（键盘 + 绝对坐标鼠标）
-    rv64_virtio_gpu.c      # virtio-mmio v2 2D GPU（共享 4 MiB scanout，无 malloc backing 池）
+    rv64_virtio_gpu.c      # virtio-mmio v2 2D GPU（共享 4 MiB scanout + cursorq 硬件光标叠加层，无 malloc backing 池）
     main_cli.c / main_wasm.c
 tools/
   net_relay.c              # 零依赖独立 C11 WebSocket 网络中继（WinSock2 / POSIX）
@@ -77,7 +77,7 @@ TODO.md                    # 后续计划清单
 | `virtio-net` | `0x10003000` | `3` | `eth0`（`10.0.2.15/24`，网关 `10.0.2.2`，DNS `10.0.2.3`） |
 | `virtio-input` #0 | `0x10004000` | `4` | `rv64emu Keyboard`（`EV_KEY` `1..127`） |
 | `virtio-input` #1 | `0x10005000` | `5` | `rv64emu Tablet`（`ABS_X/Y` `0..32767` + 按键 + 滚轮） |
-| `virtio-gpu` (2D) | `0x10006000` | `6` | `virtio_gpu` DRM 2D（共用 4 MiB 显存，实测免 `xf86-video-fbdev` 跑通 Xorg `modesetting` + JWM） |
+| `virtio-gpu` (2D) | `0x10006000` | `6` | `virtio_gpu` DRM 2D（共用 4 MiB 显存 + `cursorq` 独立硬件光标叠加层，实测免 `xf86-video-fbdev` 跑通 Xorg `modesetting` + JWM） |
 | `simple-framebuffer` | `0x40000000` | — | `640×480` / `800×600` / `1024×768` / `1280×720` `a8r8g8b8` 独立 4 MiB 显存（支持全屏） |
 | RAM | `0x80000000` | — | 支持 `16` ~ `1024 MiB`（按镜像自动扩容） |
 

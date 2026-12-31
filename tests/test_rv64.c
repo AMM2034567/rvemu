@@ -884,10 +884,12 @@ static void test_goldfish_rtc(uint8_t *ram, uint64_t ram_size) {
 static void test_virtio_gpu_and_plic(uint8_t *ram, uint64_t ram_size) {
     static rv64_gpu_backing_t pool[RV64_GPU_MAX_BACKING];
     static uint8_t fb[64 * 48 * 4];
+    static uint8_t cursor_rgba[RV64_GPU_CURSOR_MAX * RV64_GPU_CURSOR_MAX * 4];
     rv64_state_t cpu;
     rv64_init(&cpu, ram, ram_size, RV64_RAM_BASE);
     rv64_attach_fb(&cpu, fb, sizeof(fb), 64, 48);
     rv64_attach_gpu(&cpu, pool, RV64_GPU_MAX_BACKING);
+    rv64_attach_gpu_cursor(&cpu, cursor_rgba);
     rv64_reset(&cpu, RV64_RAM_BASE, 0, true);
 
     const uint64_t gbase = RV64_VIRTIO_GPU_BASE;
@@ -1020,9 +1022,28 @@ static void test_virtio_gpu_and_plic(uint8_t *ram, uint64_t ram_size) {
     GPU_SEND_CTRL(48, 0, 24);
     CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.fb_dirty, "RESOURCE_FLUSH OK");
 
-    /* 6. cursorq UPDATE_CURSOR ack */
+    /* 6. cursorq UPDATE_CURSOR (with alpha preservation) + MOVE_CURSOR (zero fb_dirty) + hide */
+    /* Create 2x2 B8G8R8A8 cursor resource id=2 */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0101u; *(uint32_t *)(req + 24) = 2u;
+    *(uint32_t *)(req + 28) = 1u; *(uint32_t *)(req + 32) = 2u; *(uint32_t *)(req + 36) = 2u;
+    GPU_SEND_CTRL(40, 0, 24);
+    uint8_t *cp = rv64_ram_ptr(&cpu, 0x80080000ull, 16);
+    /* Pixel (0,0): B=0x10, G=0x20, R=0x30, A=0x80; Pixel (1,0): transparent A=0x00 */
+    cp[0] = 0x10; cp[1] = 0x20; cp[2] = 0x30; cp[3] = 0x80;
+    cp[4] = 0x00; cp[5] = 0x00; cp[6] = 0x00; cp[7] = 0x00;
+    cp[8] = 0xFF; cp[9] = 0xFF; cp[10] = 0xFF; cp[11] = 0xFF;
+    cp[12] = 0x00; cp[13] = 0xFF; cp[14] = 0x00; cp[15] = 0xC0;
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0106u; *(uint32_t *)(req + 24) = 2u; *(uint32_t *)(req + 28) = 1u;
+    *(uint64_t *)(ext + 0) = 0x80080000ull; *(uint32_t *)(ext + 8) = 16u; *(uint32_t *)(ext + 12) = 0;
+    GPU_SEND_CTRL(32, 16, 24);
+
+    /* UPDATE_CURSOR (id=2, pos=(10,20), hot=(1,1)) */
     memset(req, 0, 64);
     *(uint32_t *)(req + 0) = 0x0300u;
+    *(uint32_t *)(req + 24) = 0u; *(uint32_t *)(req + 28) = 10u; *(uint32_t *)(req + 32) = 20u;
+    *(uint32_t *)(req + 40) = 2u; *(uint32_t *)(req + 44) = 1u; *(uint32_t *)(req + 48) = 1u;
     uint8_t *dp1 = rv64_ram_ptr(&cpu, desc1, 32);
     *(uint64_t *)(dp1 + 0) = req_pa; *(uint32_t *)(dp1 + 8) = 56; *(uint16_t *)(dp1 + 12) = 1u; *(uint16_t *)(dp1 + 14) = 1u;
     *(uint64_t *)(dp1 + 16) = resp_pa; *(uint32_t *)(dp1 + 24) = 24; *(uint16_t *)(dp1 + 28) = 2u; *(uint16_t *)(dp1 + 30) = 0u;
@@ -1035,6 +1056,45 @@ static void test_virtio_gpu_and_plic(uint8_t *ram, uint64_t ram_size) {
     rv64_phys_write(&cpu, gbase + 0x064, 4, 1);
     rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, RV64_IRQ_VIRTIO_GPU);
     CHECK(*(uint32_t *)(resp + 0) == 0x1100u, "cursorq UPDATE_CURSOR ack OK");
+    CHECK(cpu.gpu.cursor_visible && cpu.gpu.cursor_img_dirty && cpu.gpu.cursor_pos_dirty &&
+          cpu.gpu.cursor_w == 2u && cpu.gpu.cursor_h == 2u &&
+          cpu.gpu.cursor_x == 10 && cpu.gpu.cursor_y == 20 &&
+          cpu.gpu.cursor_hot_x == 1u && cpu.gpu.cursor_hot_y == 1u, "cursor state updated");
+    CHECK(cursor_rgba[0] == 0x30 && cursor_rgba[1] == 0x20 && cursor_rgba[2] == 0x10 && cursor_rgba[3] == 0x80 &&
+          cursor_rgba[7] == 0x00 && cursor_rgba[15] == 0xC0, "cursor RGBA alpha preserved");
+
+    /* MOVE_CURSOR updates pos ONLY without dirtying image or main fb */
+    cpu.gpu.cursor_img_dirty = false;
+    cpu.gpu.cursor_pos_dirty = false;
+    cpu.fb_dirty = false;
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0301u;
+    *(uint32_t *)(req + 24) = 0u; *(uint32_t *)(req + 28) = (uint32_t)-4; *(uint32_t *)(req + 32) = 33u;
+    *(uint16_t *)(av1 + 4 + (aidx1 % 8) * 2) = 0;
+    aidx1++; *(uint16_t *)(av1 + 2) = aidx1;
+    rv64_phys_write(&cpu, gbase + 0x050, 4, 1);
+    rv64_phys_write(&cpu, gbase + 0x064, 4, 1);
+    rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, RV64_IRQ_VIRTIO_GPU);
+    CHECK(!cpu.gpu.cursor_img_dirty && !cpu.fb_dirty && cpu.gpu.cursor_pos_dirty &&
+          cpu.gpu.cursor_x == -4 && cpu.gpu.cursor_y == 33, "MOVE_CURSOR pos-only zero fb_dirty");
+
+    /* UPDATE_CURSOR res_id=0 hides cursor */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0300u; *(uint32_t *)(req + 40) = 0u;
+    *(uint16_t *)(av1 + 4 + (aidx1 % 8) * 2) = 0;
+    aidx1++; *(uint16_t *)(av1 + 2) = aidx1;
+    rv64_phys_write(&cpu, gbase + 0x050, 4, 1);
+    rv64_phys_write(&cpu, gbase + 0x064, 4, 1);
+    rv64_phys_read(&cpu, RV64_PLIC_BASE + 0x201004, 4, &v);
+    rv64_phys_write(&cpu, RV64_PLIC_BASE + 0x201004, 4, RV64_IRQ_VIRTIO_GPU);
+    CHECK(!cpu.gpu.cursor_visible && cpu.gpu.cursor_img_dirty, "UPDATE_CURSOR(0) hides cursor");
+
+    /* Unref cursor resource id=2 cleanly */
+    memset(req, 0, 64);
+    *(uint32_t *)(req + 0) = 0x0102u; *(uint32_t *)(req + 24) = 2u;
+    GPU_SEND_CTRL(32, 0, 24);
+    CHECK(*(uint32_t *)(resp + 0) == 0x1100u && cpu.gpu.backing_used == 2u, "unref cursor res frees its backing");
 
     /* 7. Unknown command returns RESP_ERR_UNSPEC */
     memset(req, 0, 64);

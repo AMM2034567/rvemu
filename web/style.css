@@ -620,16 +620,33 @@ html, body {
   box-shadow: none;
 }
 
+.fb-wrap:fullscreen .fb-stage,
+.fb-wrap:-webkit-full-screen .fb-stage {
+  border-radius: 0;
+}
+
 .fb-wrap:fullscreen .fb-canvas,
 .fb-wrap:-webkit-full-screen .fb-canvas {
   border-radius: 0;
-  max-width: 100%;
-  max-height: 100%;
+  max-width: 100vw;
+  max-height: 100vh;
   width: auto;
   height: auto;
 }
 
+.fb-stage {
+  position: relative;
+  display: inline-flex;
+  align-items: center;
+  justify-content: center;
+  max-width: 100%;
+  max-height: 100%;
+  overflow: hidden;
+  border-radius: 6px;
+}
+
 .fb-canvas {
+  display: block;
   max-width: 100%;
   max-height: 100%;
   width: auto;
@@ -637,11 +654,19 @@ html, body {
   aspect-ratio: 4 / 3;
   object-fit: contain;
   background: #000;
-  border-radius: 6px;
   image-rendering: pixelated;
   cursor: default;
   outline: none;
   touch-action: none;
+}
+
+.fb-cursor {
+  position: absolute;
+  left: 0;
+  top: 0;
+  pointer-events: none;
+  image-rendering: pixelated;
+  z-index: 2;
 }
 
 .fb-dot {

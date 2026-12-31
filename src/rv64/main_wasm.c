@@ -19,6 +19,7 @@ extern void host_net_tx(uint32_t ptr, uint32_t len);
 static rv64_state_t g_cpu;
 static rv64_dcache_entry_t g_dcache[RV64_DCACHE_SIZE];
 static rv64_gpu_backing_t g_gpu_backing[RV64_GPU_MAX_BACKING];
+static uint8_t g_gpu_cursor[RV64_GPU_CURSOR_MAX * RV64_GPU_CURSOR_MAX * 4u];
 static uint8_t *g_ram = 0;
 static uint64_t g_ram_size = 0;
 static uint8_t *g_fb = 0;
@@ -168,8 +169,10 @@ WASM_EXPORT("emu_gpu_attach")
 void emu_gpu_attach(int enabled) {
     if (enabled) {
         rv64_attach_gpu(&g_cpu, g_gpu_backing, RV64_GPU_MAX_BACKING);
+        rv64_attach_gpu_cursor(&g_cpu, g_gpu_cursor);
     } else {
         rv64_attach_gpu(&g_cpu, NULL, 0u);
+        rv64_attach_gpu_cursor(&g_cpu, NULL);
     }
 }
 
@@ -177,6 +180,44 @@ WASM_EXPORT("emu_gpu_active")
 int emu_gpu_active(void) {
     return (g_cpu.gpu.attached && g_cpu.gpu.scanout_res_id != 0u) ? 1 : 0;
 }
+
+WASM_EXPORT("emu_gpu_cursor_ptr")
+uint32_t emu_gpu_cursor_ptr(void) { return (uint32_t)(uintptr_t)g_gpu_cursor; }
+
+WASM_EXPORT("emu_gpu_cursor_take_img_dirty")
+int emu_gpu_cursor_take_img_dirty(void) {
+    if (!g_cpu.gpu.cursor_img_dirty) return 0;
+    g_cpu.gpu.cursor_img_dirty = false;
+    return 1;
+}
+
+WASM_EXPORT("emu_gpu_cursor_take_pos_dirty")
+int emu_gpu_cursor_take_pos_dirty(void) {
+    if (!g_cpu.gpu.cursor_pos_dirty) return 0;
+    g_cpu.gpu.cursor_pos_dirty = false;
+    return 1;
+}
+
+WASM_EXPORT("emu_gpu_cursor_visible")
+int emu_gpu_cursor_visible(void) { return g_cpu.gpu.cursor_visible ? 1 : 0; }
+
+WASM_EXPORT("emu_gpu_cursor_w")
+uint32_t emu_gpu_cursor_w(void) { return g_cpu.gpu.cursor_w; }
+
+WASM_EXPORT("emu_gpu_cursor_h")
+uint32_t emu_gpu_cursor_h(void) { return g_cpu.gpu.cursor_h; }
+
+WASM_EXPORT("emu_gpu_cursor_hot_x")
+uint32_t emu_gpu_cursor_hot_x(void) { return g_cpu.gpu.cursor_hot_x; }
+
+WASM_EXPORT("emu_gpu_cursor_hot_y")
+uint32_t emu_gpu_cursor_hot_y(void) { return g_cpu.gpu.cursor_hot_y; }
+
+WASM_EXPORT("emu_gpu_cursor_x")
+int32_t emu_gpu_cursor_x(void) { return g_cpu.gpu.cursor_x; }
+
+WASM_EXPORT("emu_gpu_cursor_y")
+int32_t emu_gpu_cursor_y(void) { return g_cpu.gpu.cursor_y; }
 
 WASM_EXPORT("emu_rtc_set_ns")
 void emu_rtc_set_ns(uint32_t ns_lo, uint32_t ns_hi) {
