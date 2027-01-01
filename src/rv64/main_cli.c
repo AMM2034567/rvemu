@@ -308,7 +308,8 @@ int main(int argc, char **argv) {
 
     if (use_raw) setup_term();
 
-    uint64_t last_us = now_us();
+    uint64_t t_start_us = now_us();
+    uint64_t last_us = t_start_us;
     const uint32_t batch = 200000u;
 
     for (;;) {
@@ -370,6 +371,85 @@ int main(int argc, char **argv) {
 
 done:
     restore_term();
+#ifdef RV64_PROFILE
+    {
+        double elapsed_s = (double)(now_us() - t_start_us) / 1e6;
+        double mips = (elapsed_s > 0.0) ? ((double)cpu.instret / 1e6 / elapsed_s) : 0.0;
+        uint64_t dc_tot = cpu.prof.dcache_hits + cpu.prof.dcache_misses;
+        double dc_rate = dc_tot ? (100.0 * (double)cpu.prof.dcache_hits / (double)dc_tot) : 0.0;
+        uint64_t i_tot = cpu.prof.ipage_fast_hits + cpu.prof.itlb_hits + cpu.prof.itlb_misses;
+        uint64_t r_tot = cpu.prof.rtlb_hits + cpu.prof.rtlb_misses;
+        uint64_t w_tot = cpu.prof.wtlb_hits + cpu.prof.wtlb_misses;
+        fprintf(stderr, "\n=== RV64 PROFILE ===\n");
+        fprintf(stderr, "elapsed=%.3fs instret=%llu MIPS=%.2f\n",
+                elapsed_s, (unsigned long long)cpu.instret, mips);
+        fprintf(stderr, "dcache: hit=%llu miss=%llu (%.2f%%) [gen=%llu priv=%llu tag=%llu]\n",
+                (unsigned long long)cpu.prof.dcache_hits,
+                (unsigned long long)cpu.prof.dcache_misses, dc_rate,
+                (unsigned long long)cpu.prof.dcache_miss_gen,
+                (unsigned long long)cpu.prof.dcache_miss_priv,
+                (unsigned long long)cpu.prof.dcache_miss_tag);
+        fprintf(stderr, "i_tlb(on dc miss): lastpage=%llu hit=%llu miss=%llu (tot=%llu)\n",
+                (unsigned long long)cpu.prof.ipage_fast_hits,
+                (unsigned long long)cpu.prof.itlb_hits,
+                (unsigned long long)cpu.prof.itlb_misses,
+                (unsigned long long)i_tot);
+        fprintf(stderr, "r_tlb(LD): hit=%llu miss=%llu (%.2f%% hit)\n",
+                (unsigned long long)cpu.prof.rtlb_hits,
+                (unsigned long long)cpu.prof.rtlb_misses,
+                r_tot ? 100.0 * (double)cpu.prof.rtlb_hits / (double)r_tot : 0.0);
+        fprintf(stderr, "w_tlb(SD): hit=%llu miss=%llu (%.2f%% hit) res_active=%llu\n",
+                (unsigned long long)cpu.prof.wtlb_hits,
+                (unsigned long long)cpu.prof.wtlb_misses,
+                w_tot ? 100.0 * (double)cpu.prof.wtlb_hits / (double)w_tot : 0.0,
+                (unsigned long long)cpu.prof.res_check_active);
+        fprintf(stderr, "pt_walks: fetch=%llu load=%llu store=%llu (sum=%llu)\n",
+                (unsigned long long)cpu.prof.pt_walks_fetch,
+                (unsigned long long)cpu.prof.pt_walks_load,
+                (unsigned long long)cpu.prof.pt_walks_store,
+                (unsigned long long)(cpu.prof.pt_walks_fetch + cpu.prof.pt_walks_load + cpu.prof.pt_walks_store));
+        fprintf(stderr, "flushes: all=%llu [satp=%llu sfence=%llu mret=%llu] vaddr=%llu (icache_nuke=%llu) asid_nz=%llu fence.i=%llu\n",
+                (unsigned long long)cpu.prof.tlb_flush_all,
+                (unsigned long long)cpu.prof.tlb_flush_all_satp,
+                (unsigned long long)cpu.prof.tlb_flush_all_sfence,
+                (unsigned long long)cpu.prof.tlb_flush_all_mret,
+                (unsigned long long)cpu.prof.tlb_flush_vaddr,
+                (unsigned long long)cpu.prof.tlb_flush_vaddr_icache,
+                (unsigned long long)cpu.prof.sfence_asid_nonzero,
+                (unsigned long long)cpu.prof.icache_flush_fencei);
+        fprintf(stderr, "traps=%llu irqs=%llu sret=%llu mret=%llu ecall_sbi=%llu irq_poll=%llu (pending=%llu)\n",
+                (unsigned long long)cpu.prof.trap_count,
+                (unsigned long long)cpu.prof.irq_count,
+                (unsigned long long)cpu.prof.sret_count,
+                (unsigned long long)cpu.prof.mret_count,
+                (unsigned long long)cpu.prof.ecall_sbi_count,
+                (unsigned long long)cpu.prof.irq_poll_calls,
+                (unsigned long long)cpu.prof.irq_poll_pending);
+        fprintf(stderr, "UOP_SLOW=%llu (%.2f%%) csr=%llu\n",
+                (unsigned long long)cpu.prof.uop_hist[0],
+                cpu.instret ? 100.0 * (double)cpu.prof.uop_hist[0] / (double)cpu.instret : 0.0,
+                (unsigned long long)cpu.prof.slow_csr_count);
+        fprintf(stderr, "slow_opcodes:");
+        for (int o = 0; o < 128; ++o) {
+            if (cpu.prof.slow_opcode_hist[o]) {
+                fprintf(stderr, " 0x%02x=%llu", o, (unsigned long long)cpu.prof.slow_opcode_hist[o]);
+            }
+        }
+        fprintf(stderr, "\nslow_m64:");
+        for (int i = 0; i < 8; ++i) if (cpu.prof.slow_m64_hist[i]) fprintf(stderr, " f3_%d=%llu", i, (unsigned long long)cpu.prof.slow_m64_hist[i]);
+        fprintf(stderr, "\nslow_m32:");
+        for (int i = 0; i < 8; ++i) if (cpu.prof.slow_m32_hist[i]) fprintf(stderr, " f3_%d=%llu", i, (unsigned long long)cpu.prof.slow_m32_hist[i]);
+        fprintf(stderr, "\nslow_amo:");
+        for (int i = 0; i < 32; ++i) if (cpu.prof.slow_amo_hist[i]) fprintf(stderr, " f5_0x%02x=%llu", i, (unsigned long long)cpu.prof.slow_amo_hist[i]);
+        fprintf(stderr, "\nuop_top:");
+        for (int i = 1; i < 64; ++i) {
+            if (cpu.prof.uop_hist[i] >= (cpu.instret / 100u)) {
+                fprintf(stderr, " [%d]=%.1f%%", i, 100.0 * (double)cpu.prof.uop_hist[i] / (double)cpu.instret);
+            }
+        }
+        fprintf(stderr, "\n====================\n");
+    }
+#endif
     if (blk_ctx.fp) fclose(blk_ctx.fp);
     free(initrd); free(dtb); free(bios); free(img); free(ram);
     return 0;

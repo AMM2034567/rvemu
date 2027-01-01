@@ -78,7 +78,7 @@
 
 ### 5. 性能与工程质量
 - [ ] **RV64GC 性能优化路线图**（痛点：重负载如 Alpine 装 `llvm23-libs`、Debian `depmod -a`、Arch `systemd` 冷启动仍较慢）
-  - [ ] **阶段 1 — Profiling 与低风险止血**：给原生 `rv64emu.exe` 加编译期统计开关（`dcache` 命中率、`i/r/w_tlb` miss 率、`tlb_gen` / `icache_gen` 刷新次数、Top 20 指令/热点基本块）；修复单页 `SFENCE.VMA vaddr` 直接 `icache_gen++` 全量清空 `dcache`（[rv64_mmu.c](src/rv64/rv64_mmu.c)）、排查 `MRET` 全量刷 TLB（[rv64_cpu.c](src/rv64/rv64_cpu.c)）及引入轻量 ASID 标签
+  - [x] **阶段 1 — Profiling 与低风险止血**：已加 `-DRV64_PROFILE` 编译期零开销统计开关（[main_cli.c](src/rv64/main_cli.c) / [rv64_cpu.c](src/rv64/rv64_cpu.c) / [rv64_mmu.c](src/rv64/rv64_mmu.c)）；定位真凶为 `sstatus.SUM` 翻转导致 97.6% 全量刷 TLB+`dcache`（`235,939 → 5,634`），复用 `rv64_tlb_entry_t.perm` 存 `(eff_priv, SUM, MXR)` 掩码实现零刷新（顺带堵上 U/S TLB 隔离漏洞）、单页 `SFENCE.VMA vaddr` 改为仅失效目标页 `dcache`、新增 `u_icache_gen` 在 `satp` 切换时常驻内核 `S` 态 `dcache`、`UOP_MUL`/`UOP_MULW` 提进快路径、`RV64_DCACHE_SIZE` 扩至 `64K`（2 MiB BSS，`--initial-memory=2621440`）；原生 Alpine 3B 指令 A/B 实测 **`97.49 → 121.24 MIPS`（峰值 `123.07`，`+24.4%`）**、`dcache` 命中率 **`85.31% → 95.35%`**、Sv39 页表遍历 **`-46.3%`**、`UOP_SLOW` **`-36.4%`**；内置浏览器实测 Alpine 冷启 **`58.23s`**（峰值 **`147.3 MIPS`**，`root` + `uname -a` 零报错），`web/rv64emu.wasm` **`65.8 KB`**
   - [ ] **阶段 2 — 解释器提速（预计 1.5×–2.5×）**：将大 `switch` 拆为 Wasm `musttail` 尾调用线程化分派（tail-call dispatch），并尝试高频基础块 / superblock 融合
   - [ ] **阶段 3 — 终极提速（预计 5×–10×）**：评估在 Worker 内手搓微型动态二进制翻译（**Wasm JIT**），将热点 RV64 基本块编译为 Wasm 模块交给 TurboFan 执行
 - [ ] **手机端性能优化**：进一步降低每指令开销，提升冷启动速度

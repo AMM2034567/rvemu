@@ -59,7 +59,9 @@ extern "C" {
 #define RV64_UART_TX_CAP     4096u
 
 /* Direct-mapped pre-decoded instruction cache size (power of two) */
-#define RV64_DCACHE_SIZE     16384u
+#ifndef RV64_DCACHE_SIZE
+#define RV64_DCACHE_SIZE     65536u
+#endif
 #define RV64_DCACHE_MASK     (RV64_DCACHE_SIZE - 1u)
 
 /* Pre-decoded instruction cache entry (32 bytes exact) */
@@ -177,13 +179,20 @@ typedef struct rv64_blk_backend {
     bool (*flush)(void *ud);
 } rv64_blk_backend_t;
 
+/* TLB context permission bits (reuses entry.perm, zero struct growth) */
+#define RV64_TLB_PERM_U       (1u << 0) /* eff_priv == U */
+#define RV64_TLB_PERM_S       (1u << 1) /* eff_priv == S, SUM=0, MXR=0 */
+#define RV64_TLB_PERM_S_SUM   (1u << 2) /* eff_priv == S, SUM=1, MXR=0 */
+#define RV64_TLB_PERM_S_MXR   (1u << 3) /* eff_priv == S, SUM=0, MXR=1 */
+#define RV64_TLB_PERM_S_SUMMX (1u << 4) /* eff_priv == S, SUM=1, MXR=1 */
+
 /* Software TLB entry for fast RAM translations */
 typedef struct {
     uint64_t vpn;      /* Virtual page number (va >> 12); ~0ULL = invalid */
     uint64_t paddr;    /* Physical page base address (pa & ~0xFFFULL) */
     uint8_t *host_ptr; /* Direct pointer into cpu->ram for this 4 KiB page */
     uint32_t gen;      /* Matches cpu->tlb_gen when valid */
-    uint32_t pad;
+    uint32_t perm;     /* Allowed RV64_TLB_PERM_* bitmask for this entry */
 } rv64_tlb_entry_t;
 
 /* SiFive PLIC state (2 contexts: 0=M-mode, 1=S-mode) */
@@ -418,9 +427,12 @@ typedef struct rv64_state {
     uint64_t ram_size;
     uint64_t ram_base;
 
-    /* Software TLBs (O(1) flush via tlb_gen) */
+    /* Software TLBs (O(1) flush via tlb_gen; perm bitmask avoids SUM/MXR flushes) */
     uint32_t tlb_gen;
-    uint32_t icache_gen;
+    uint32_t icache_gen;   /* Kernel (S/M) decoded icache generation */
+    uint32_t u_icache_gen; /* User (U) decoded icache generation (flushed on satp switch) */
+    uint32_t i_tlb_perm;
+    uint32_t d_tlb_perm;
     rv64_tlb_entry_t i_tlb[RV64_TLB_SIZE];
     rv64_tlb_entry_t r_tlb[RV64_TLB_SIZE];
     rv64_tlb_entry_t w_tlb[RV64_TLB_SIZE];
@@ -453,6 +465,48 @@ typedef struct rv64_state {
     uint64_t fault_pc;
     uint64_t fault_cause;
     uint64_t fault_tval;
+
+#ifdef RV64_PROFILE
+    struct {
+        uint64_t dcache_hits;
+        uint64_t dcache_misses;
+        uint64_t dcache_miss_gen;
+        uint64_t dcache_miss_priv;
+        uint64_t dcache_miss_tag;
+        uint64_t ipage_fast_hits;
+        uint64_t itlb_hits;
+        uint64_t itlb_misses;
+        uint64_t rtlb_hits;
+        uint64_t rtlb_misses;
+        uint64_t wtlb_hits;
+        uint64_t wtlb_misses;
+        uint64_t pt_walks_fetch;
+        uint64_t pt_walks_load;
+        uint64_t pt_walks_store;
+        uint64_t tlb_flush_all;
+        uint64_t tlb_flush_all_satp;
+        uint64_t tlb_flush_all_sfence;
+        uint64_t tlb_flush_all_mret;
+        uint64_t tlb_flush_vaddr;
+        uint64_t tlb_flush_vaddr_icache;
+        uint64_t sfence_asid_nonzero;
+        uint64_t icache_flush_fencei;
+        uint64_t trap_count;
+        uint64_t irq_count;
+        uint64_t sret_count;
+        uint64_t mret_count;
+        uint64_t ecall_sbi_count;
+        uint64_t res_check_active;
+        uint64_t uop_hist[64];
+        uint64_t slow_opcode_hist[128];
+        uint64_t slow_m64_hist[8];
+        uint64_t slow_m32_hist[8];
+        uint64_t slow_amo_hist[32];
+        uint64_t slow_csr_count;
+        uint64_t irq_poll_calls;
+        uint64_t irq_poll_pending;
+    } prof;
+#endif
 } rv64_state_t;
 
 /* Freestanding memory helpers */
@@ -492,10 +546,11 @@ static inline void rv64_st_le(uint8_t *p, uint32_t size, uint64_t val) {
 }
 
 static inline uint8_t *rv64_tlb_lookup_fast(const rv64_tlb_entry_t *tbl, uint32_t gen,
-                                            uint64_t vaddr, uint64_t *paddr_page_out) {
+                                            uint32_t perm_bit, uint64_t vaddr,
+                                            uint64_t *paddr_page_out) {
     uint64_t vpn = vaddr >> 12u;
     const rv64_tlb_entry_t *ent = &tbl[vpn & RV64_TLB_MASK];
-    if (RV64_LIKELY(ent->gen == gen && ent->vpn == vpn)) {
+    if (RV64_LIKELY(ent->gen == gen && ent->vpn == vpn && (ent->perm & perm_bit))) {
         if (paddr_page_out) *paddr_page_out = ent->paddr;
         return ent->host_ptr + (vaddr & 0xFFFull);
     }
@@ -523,7 +578,9 @@ bool rv64_load_bytes(rv64_state_t *cpu, uint64_t addr, const uint8_t *data, uint
 rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions);
 
 /* Internal MMU / TLB interface */
+void rv64_update_mmu_perm(rv64_state_t *cpu);
 void rv64_tlb_flush_all(rv64_state_t *cpu);
+void rv64_tlb_flush_satp(rv64_state_t *cpu);
 void rv64_tlb_flush_vaddr(rv64_state_t *cpu, uint64_t vaddr);
 bool rv64_translate(rv64_state_t *cpu, uint64_t vaddr, rv64_access_t acc,
                     uint64_t *paddr_out, uint64_t *cause_out);

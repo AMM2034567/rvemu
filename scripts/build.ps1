@@ -67,8 +67,8 @@ if (-not $SkipTests) {
 }
 
 Write-Host "==> Building standalone RV64IMAC Wasm module (web/rv64emu.wasm)" -ForegroundColor Cyan
-clang --target=wasm32 -std=c11 -O3 -Wall -Wextra -ffreestanding -nostdlib `
-    "-Wl,--no-entry" "-Wl,--export-dynamic" "-Wl,--initial-memory=262144" `
+clang --target=wasm32 -std=c11 -O3 -flto -Wall -Wextra -ffreestanding -nostdlib `
+    "-Wl,--no-entry" "-Wl,--export-dynamic" "-Wl,--initial-memory=2621440" `
     -Isrc/rv64 @Rv64Core src/rv64/main_wasm.c -o web/rv64emu.wasm
 if ($LASTEXITCODE -ne 0) { throw "RV64 Wasm build failed" }
 
