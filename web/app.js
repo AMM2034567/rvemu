@@ -37,6 +37,7 @@ const mmioFooter = document.getElementById("mmio-footer");
 
 const btnDemo = document.getElementById("btn-demo");
 const btnBootCustom = document.getElementById("btn-boot-custom");
+const btnJitToggle = document.getElementById("btn-jit-toggle");
 const btnClearCow = document.getElementById("btn-clear-cow");
 const netGroup = document.getElementById("net-group");
 const netRelayUrlInput = document.getElementById("net-relay-url");
@@ -770,7 +771,23 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=23");
+const worker = new Worker("worker.js?v=24");
+let jitEnabled = false;
+try {
+  jitEnabled = localStorage.getItem("rvemu-jit") === "1";
+} catch {}
+function updateJitBtn(jitStats) {
+  if (!btnJitToggle) return;
+  btnJitToggle.classList.toggle("net-on", jitEnabled);
+  btnJitToggle.textContent = jitEnabled ? "JIT ON" : "JIT OFF";
+  if (jitStats && jitEnabled) {
+    btnJitToggle.title = `Wasm JIT ON · ${jitStats.activeBlocks} blocks (${jitStats.compiled} compiled, ${jitStats.runs} runs, ${jitStats.exitsMiss} bails${jitStats.disabled ? ", DISABLED" : ""})`;
+  } else {
+    btnJitToggle.title = "Experimental pure-JS Wasm JIT (RV64I+C+MUL/MULW)";
+  }
+}
+updateJitBtn(null);
+if (jitEnabled) worker.postMessage({ type: "set_jit", enabled: true });
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -896,9 +913,10 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "66.2 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
+    ? "69.1 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
+  if (btnJitToggle) btnJitToggle.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
   lblBios.classList.toggle("hidden", !is64);
   btnClearCow.classList.toggle("hidden", !is64);
@@ -962,6 +980,7 @@ worker.onmessage = (ev) => {
     metricMips.textContent = msg.mips.toFixed(1);
     metricInsn.textContent = formatCount(msg.instret);
     if (msg.arch === "rv64") {
+      if (msg.jitStats) updateJitBtn(msg.jitStats);
       lastVdbDirty = msg.vdbEnabled ? (msg.vdbDirty || 0) : -1;
       activeVdbMb = msg.vdbEnabled ? (parseInt(msg.vdbMb, 10) || 0) : 0;
       const pState = (msg.cowPersist === "saving" || msg.vdbPersist === "saving") ? "saving"
@@ -2255,6 +2274,14 @@ btnClearCow.addEventListener("click", () => {
   worker.postMessage({ type: "clear_cow" });
   focusTerminal();
 });
+if (btnJitToggle) {
+  btnJitToggle.addEventListener("click", () => {
+    jitEnabled = !jitEnabled;
+    try { localStorage.setItem("rvemu-jit", jitEnabled ? "1" : "0"); } catch {}
+    worker.postMessage({ type: "set_jit", enabled: jitEnabled });
+    updateJitBtn(null);
+  });
+}
 btnNetToggle.addEventListener("click", () => {
   if (netState === "connected" || netState === "connecting") {
     worker.postMessage({ type: "net_disconnect" });

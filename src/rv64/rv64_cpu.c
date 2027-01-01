@@ -590,6 +590,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     uint32_t fb_h = cpu->fb_height;
     bool rtc_enabled = cpu->rtc.enabled;
     uint64_t rtc_base_ns = cpu->rtc.base_ns;
+    bool jit_enabled = cpu->jit_enabled;
 
     rv64_memzero(cpu, sizeof(*cpu));
     cpu->ram = ram;
@@ -626,6 +627,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     cpu->fb_height = fb_h;
     cpu->rtc.enabled = rtc_enabled;
     cpu->rtc.base_ns = rtc_base_ns;
+    cpu->jit_enabled = jit_enabled;
     if (fb && fb_size > 0) {
         rv64_memzero(fb, (size_t)fb_size);
         cpu->fb_dirty = true;
@@ -1367,6 +1369,7 @@ static rv64_status_t rv64_run_switch(rv64_state_t *cpu, uint32_t max_instruction
     uint32_t icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
     uint32_t d_tlb_perm = cpu->d_tlb_perm;
     uint32_t res_valid = cpu->reservation_valid ? 1u : 0u;
+    uint32_t jit_en = cpu->jit_enabled ? 1u : 0u;
     uint32_t irq_tick = 0;
 
     if (RV64_UNLIKELY((cpu->mip & cpu->mie) != 0)) {
@@ -1515,10 +1518,31 @@ static rv64_status_t rv64_run_switch(rv64_state_t *cpu, uint32_t max_instruction
         uint32_t rs2 = ent->rs2;
         uint64_t imm = ent->imm;
 
+#define SW_BACK_EDGE(old_pc, new_pc, s) do { \
+    if (RV64_UNLIKELY(jit_en && pc == (new_pc) && (new_pc) < (old_pc))) { \
+        uint32_t _h = (uint32_t)(((new_pc) >> 1u) & 255u); \
+        if (RV64_UNLIKELY(++cpu->jit_hot_hits[_h] >= 1024u)) { \
+            cpu->jit_hot_hits[_h] = 0u; \
+            cpu->pc = (new_pc); \
+            cpu->jit_hot_pc = (new_pc); \
+            SW_SYNC_STEP(s); \
+            cpu->status = RV64_STATUS_JIT_REQ; \
+            return RV64_STATUS_JIT_REQ; \
+        } \
+    } \
+} while (0)
+
         switch (ent->op) {
         case UOP_LUI:   regs[rd] = imm; pc = next_pc; continue;
         case UOP_AUIPC: regs[rd] = imm; pc = next_pc; continue;
-        case UOP_JAL:   if (rd) regs[rd] = next_pc; pc = imm; SW_POLL_IRQ(step); continue;
+        case UOP_JAL: {
+            uint64_t old_pc = pc;
+            if (rd) regs[rd] = next_pc;
+            pc = imm;
+            SW_POLL_IRQ(step);
+            SW_BACK_EDGE(old_pc, imm, step);
+            continue;
+        }
         case UOP_JALR: {
             uint64_t target = (regs[rs1] + imm) & ~1ull;
             if (rd) regs[rd] = next_pc;
@@ -1526,12 +1550,13 @@ static rv64_status_t rv64_run_switch(rv64_state_t *cpu, uint32_t max_instruction
             SW_POLL_IRQ(step);
             continue;
         }
-        case UOP_BEQ:  pc = (regs[rs1] == regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
-        case UOP_BNE:  pc = (regs[rs1] != regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
-        case UOP_BLT:  pc = ((int64_t)regs[rs1] < (int64_t)regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
-        case UOP_BGE:  pc = ((int64_t)regs[rs1] >= (int64_t)regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
-        case UOP_BLTU: pc = (regs[rs1] < regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
-        case UOP_BGEU: pc = (regs[rs1] >= regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+        case UOP_BEQ:  if (regs[rs1] == regs[rs2]) { uint64_t old_pc = pc; pc = imm; SW_POLL_IRQ(step); SW_BACK_EDGE(old_pc, imm, step); } else { pc = next_pc; SW_POLL_IRQ(step); } continue;
+        case UOP_BNE:  if (regs[rs1] != regs[rs2]) { uint64_t old_pc = pc; pc = imm; SW_POLL_IRQ(step); SW_BACK_EDGE(old_pc, imm, step); } else { pc = next_pc; SW_POLL_IRQ(step); } continue;
+        case UOP_BLT:  if ((int64_t)regs[rs1] < (int64_t)regs[rs2]) { uint64_t old_pc = pc; pc = imm; SW_POLL_IRQ(step); SW_BACK_EDGE(old_pc, imm, step); } else { pc = next_pc; SW_POLL_IRQ(step); } continue;
+        case UOP_BGE:  if ((int64_t)regs[rs1] >= (int64_t)regs[rs2]) { uint64_t old_pc = pc; pc = imm; SW_POLL_IRQ(step); SW_BACK_EDGE(old_pc, imm, step); } else { pc = next_pc; SW_POLL_IRQ(step); } continue;
+        case UOP_BLTU: if (regs[rs1] < regs[rs2]) { uint64_t old_pc = pc; pc = imm; SW_POLL_IRQ(step); SW_BACK_EDGE(old_pc, imm, step); } else { pc = next_pc; SW_POLL_IRQ(step); } continue;
+        case UOP_BGEU: if (regs[rs1] >= regs[rs2]) { uint64_t old_pc = pc; pc = imm; SW_POLL_IRQ(step); SW_BACK_EDGE(old_pc, imm, step); } else { pc = next_pc; SW_POLL_IRQ(step); } continue;
+#undef SW_BACK_EDGE
 
         case UOP_ADDI:  regs[rd] = regs[rs1] + imm; pc = next_pc; continue;
         case UOP_SLTI:  regs[rd] = ((int64_t)regs[rs1] < (int64_t)imm) ? 1u : 0u; pc = next_pc; continue;

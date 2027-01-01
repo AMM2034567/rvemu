@@ -1,7 +1,7 @@
 /* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64GC + Sv39 + 2x virtio-blk + virtio-net). */
 
 if (typeof importScripts === "function") {
-  importScripts("net.js?v=10", "extfs.js?v=1");
+  importScripts("net.js?v=10", "extfs.js?v=1", "jit.js?v=1");
 }
 
 const RV32_RAM_BASE = 0x80000000;
@@ -14,11 +14,14 @@ const STATUS_WFI = 1;
 const STATUS_POWEROFF = 2;
 const STATUS_REBOOT = 3;
 const STATUS_FAULT = 4;
+const STATUS_JIT_REQ = 5;
 
 let arch = "rv32"; // "rv32" | "rv64"
 let wasm32 = null;
 let wasm64 = null;
 let wasm = null;
+let jit64 = null;
+let jitEnabled = false;
 
 let savedFbWidth = 800;
 let savedFbHeight = 600;
@@ -1013,13 +1016,17 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=21");
+      const resp = await fetch("rv64emu.wasm?v=22");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
         env: { host_blk_read: hostBlkRead, host_blk_write: hostBlkWrite, host_net_tx: hostNetTx },
       });
       wasm64 = instance.exports;
+      if (typeof rvemuJit !== "undefined" && wasm64.emu_jit_abi_ptr) {
+        jit64 = rvemuJit.createJit(wasm64);
+      }
+      if (wasm64.emu_jit_set_enabled) wasm64.emu_jit_set_enabled(jitEnabled ? 1 : 0);
     }
     return wasm64;
   }
@@ -1055,9 +1062,13 @@ function flushTx() {
 }
 
 function loadAndReset() {
+  if (jit64) jit64.flush();
   const ramSize = savedRamMb * 1024 * 1024;
   if (!wasm.emu_init(ramSize)) {
     throw new Error(`Failed to allocate ${savedRamMb} MiB guest RAM in Wasm`);
+  }
+  if (arch === "rv64" && wasm.emu_jit_set_enabled) {
+    wasm.emu_jit_set_enabled(jitEnabled ? 1 : 0);
   }
   const ramPtr = wasm.emu_ram_ptr();
   const mem = new Uint8Array(wasm.memory.buffer, ramPtr, ramSize);
@@ -1188,6 +1199,7 @@ function sendStats(statusLabel) {
     vdbPersist: vdbPersistState,
     vdbEnabled: vdbSizeBytes > 0,
     vdbMb: vdbSizeBytes > 0 ? Math.round(vdbSizeBytes / (1024 * 1024)) : 0,
+    jitStats: jit64 && arch === "rv64" ? jit64.getStats() : null,
   });
 }
 
@@ -1207,7 +1219,20 @@ function tick() {
   for (let i = 0; i < 16; i++) {
     flushNetRx();
     flushInputEvents();
-    status = wasm.emu_run(200000);
+    if (arch === "rv64" && jitEnabled && jit64) {
+      const jr = jit64.runChain(200000);
+      if (jr === 2) {
+        status = STATUS_OK;
+      } else {
+        status = wasm.emu_run(200000);
+        if (status === STATUS_JIT_REQ) {
+          jit64.handleJitReq(200000);
+          status = STATUS_OK;
+        }
+      }
+    } else {
+      status = wasm.emu_run(200000);
+    }
     flushTx();
     flushNetRx();
     flushInputEvents();
@@ -1412,6 +1437,12 @@ self.onmessage = async (ev) => {
       if (vnet) vnet.connectRelay(msg.url || "");
     } else if (msg.type === "net_disconnect") {
       if (vnet) vnet.disconnectRelay();
+    } else if (msg.type === "set_jit") {
+      jitEnabled = Boolean(msg.enabled);
+      if (wasm64 && wasm64.emu_jit_set_enabled) {
+        wasm64.emu_jit_set_enabled(jitEnabled ? 1 : 0);
+      }
+      if (!jitEnabled && jit64) jit64.flush();
     } else if (msg.type === "fb_active") {
       fbActive = Boolean(msg.active);
       if (fbActive) maybeSendFbFrame(true);

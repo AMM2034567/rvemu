@@ -97,7 +97,8 @@ typedef enum {
     RV64_STATUS_WFI = 1,
     RV64_STATUS_POWEROFF = 2,
     RV64_STATUS_REBOOT = 3,
-    RV64_STATUS_FAULT = 4
+    RV64_STATUS_FAULT = 4,
+    RV64_STATUS_JIT_REQ = 5
 } rv64_status_t;
 
 /* Privilege levels */
@@ -465,6 +466,9 @@ typedef struct rv64_state {
     uint64_t fault_pc;
     uint64_t fault_cause;
     uint64_t fault_tval;
+    bool jit_enabled;
+    uint64_t jit_hot_pc;
+    uint16_t jit_hot_hits[256];
 #ifdef RV64_TAILCALL
     uint32_t tc_rem_base;
 #endif

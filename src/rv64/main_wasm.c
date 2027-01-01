@@ -280,3 +280,52 @@ uint32_t emu_get_fault_cause(void) { return (uint32_t)(g_cpu.fault_cause & 0xFFF
 
 WASM_EXPORT("emu_get_fault_tval")
 uint32_t emu_get_fault_tval(void) { return (uint32_t)(g_cpu.fault_tval & 0xFFFFFFFFull); }
+
+/* --- Self-describing ABI table for pure-JS Wasm JIT (web/jit.js) --- */
+static uint32_t g_jit_abi[26];
+
+WASM_EXPORT("emu_jit_abi_ptr")
+uint32_t emu_jit_abi_ptr(void) {
+    g_jit_abi[0]  = (uint32_t)(uintptr_t)&g_cpu;
+    g_jit_abi[1]  = (uint32_t)offsetof(rv64_state_t, regs);
+    g_jit_abi[2]  = (uint32_t)offsetof(rv64_state_t, pc);
+    g_jit_abi[3]  = (uint32_t)offsetof(rv64_state_t, priv);
+    g_jit_abi[4]  = (uint32_t)offsetof(rv64_state_t, instret);
+    g_jit_abi[5]  = (uint32_t)offsetof(rv64_state_t, cycle);
+    g_jit_abi[6]  = (uint32_t)offsetof(rv64_state_t, mip);
+    g_jit_abi[7]  = (uint32_t)offsetof(rv64_state_t, mie);
+    g_jit_abi[8]  = (uint32_t)offsetof(rv64_state_t, reservation_valid);
+    g_jit_abi[9]  = (uint32_t)offsetof(rv64_state_t, tlb_gen);
+    g_jit_abi[10] = (uint32_t)offsetof(rv64_state_t, icache_gen);
+    g_jit_abi[11] = (uint32_t)offsetof(rv64_state_t, u_icache_gen);
+    g_jit_abi[12] = (uint32_t)offsetof(rv64_state_t, i_tlb_perm);
+    g_jit_abi[13] = (uint32_t)offsetof(rv64_state_t, d_tlb_perm);
+    g_jit_abi[14] = (uint32_t)offsetof(rv64_state_t, i_tlb);
+    g_jit_abi[15] = (uint32_t)offsetof(rv64_state_t, r_tlb);
+    g_jit_abi[16] = (uint32_t)offsetof(rv64_state_t, w_tlb);
+    g_jit_abi[17] = (uint32_t)sizeof(rv64_tlb_entry_t);
+    g_jit_abi[18] = (uint32_t)offsetof(rv64_tlb_entry_t, vpn);
+    g_jit_abi[19] = (uint32_t)offsetof(rv64_tlb_entry_t, paddr);
+    g_jit_abi[20] = (uint32_t)offsetof(rv64_tlb_entry_t, host_ptr);
+    g_jit_abi[21] = (uint32_t)offsetof(rv64_tlb_entry_t, gen);
+    g_jit_abi[22] = (uint32_t)offsetof(rv64_tlb_entry_t, perm);
+    g_jit_abi[23] = (uint32_t)RV64_TLB_MASK;
+    g_jit_abi[24] = (uint32_t)offsetof(rv64_state_t, jit_hot_pc);
+    g_jit_abi[25] = (uint32_t)offsetof(rv64_state_t, status);
+    return (uint32_t)(uintptr_t)g_jit_abi;
+}
+
+WASM_EXPORT("emu_jit_set_enabled")
+void emu_jit_set_enabled(int enabled) {
+    g_cpu.jit_enabled = (enabled != 0);
+    if (!enabled) {
+        rv64_memzero(g_cpu.jit_hot_hits, sizeof(g_cpu.jit_hot_hits));
+    }
+}
+
+WASM_EXPORT("emu_jit_clear_status")
+void emu_jit_clear_status(void) {
+    if (g_cpu.status == RV64_STATUS_JIT_REQ) {
+        g_cpu.status = RV64_STATUS_OK;
+    }
+}

@@ -84,6 +84,7 @@
         <button id="btn-boot-custom" class="btn" type="button" disabled>Boot Custom</button>
       </div>
       <div class="toolbar-group">
+        <button id="btn-jit-toggle" class="btn btn-compact hidden" type="button" title="Experimental pure-JS Wasm JIT (RV64I+C+MUL/MULW)">JIT OFF</button>
         <button id="btn-clear-cow" class="btn hidden" type="button" title="Clear persisted IndexedDB CoW sectors">Clear CoW</button>
         <div id="net-group" class="net-group hidden">
           <input id="net-relay-url" class="net-input" type="text" value="ws://127.0.0.1:8787" spellcheck="false" aria-label="WebSocket network relay URL" title="Run: rvemu-net-relay.exe or node scripts/net_relay.mjs" />
@@ -180,6 +181,6 @@
   <script src="dtb.js?v=18"></script>
   <script src="iso.js?v=9"></script>
   <script src="input.js?v=12"></script>
-  <script src="app.js?v=33"></script>
+  <script src="app.js?v=34"></script>
 </body>
 </html>
