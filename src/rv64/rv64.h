@@ -465,6 +465,9 @@ typedef struct rv64_state {
     uint64_t fault_pc;
     uint64_t fault_cause;
     uint64_t fault_tval;
+#ifdef RV64_TAILCALL
+    uint32_t tc_rem_base;
+#endif
 
 #ifdef RV64_PROFILE
     struct {
@@ -550,7 +553,8 @@ static inline uint8_t *rv64_tlb_lookup_fast(const rv64_tlb_entry_t *tbl, uint32_
                                             uint64_t *paddr_page_out) {
     uint64_t vpn = vaddr >> 12u;
     const rv64_tlb_entry_t *ent = &tbl[vpn & RV64_TLB_MASK];
-    if (RV64_LIKELY(ent->gen == gen && ent->vpn == vpn && (ent->perm & perm_bit))) {
+    if (RV64_LIKELY((((ent->vpn ^ vpn) | (uint64_t)(ent->gen ^ gen)) == 0ull) &&
+                    ((ent->perm & perm_bit) != 0u))) {
         if (paddr_page_out) *paddr_page_out = ent->paddr;
         return ent->host_ptr + (vaddr & 0xFFFull);
     }

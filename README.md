@@ -4,7 +4,7 @@
 
 - **在线体验**：https://amm2034567.github.io/rvemu/
 - **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
-- **`web/rv64emu.wasm`**：**65.8 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB（`perm` 位掩码免 `SUM`/`MXR` 刷新）+ 64K 预解码 `dcache`（内核态 `S` 常驻）+ PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + `virtio-gpu` 2D（含 `cursorq` 硬件光标叠加层）+ 双 `virtio-input`）
+- **`web/rv64emu.wasm`**：**66.2 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB（`perm` 位掩码免 `SUM`/`MXR` 刷新）+ 64K 预解码 `dcache`（内核态 `S` 常驻、`rd==0` 折 NOP、批结算 `instret`）+ PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + `virtio-gpu` 2D（含 `cursorq` 硬件光标叠加层）+ 双 `virtio-input`）
 
 ## 已实测跑通的系统
 

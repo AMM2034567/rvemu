@@ -946,6 +946,12 @@ static inline void rv64_decode_uop(rv64_dcache_entry_t *ent, uint64_t pc, uint32
         break;
     }
 
+    /* Fold rd==0 pure ALU instructions to UOP_FENCE_NOP so fast path skips `if (rd)` */
+    if (rd == 0u && op >= UOP_LUI && op <= UOP_MULW &&
+        !(op >= UOP_JAL && op <= UOP_SD)) {
+        op = UOP_FENCE_NOP;
+    }
+
     ent->tag = pc;
     ent->imm = imm;
     ent->gen = gen;
@@ -986,463 +992,29 @@ static inline uint8_t *rv64_fetch_page_fast(rv64_state_t *cpu, uint64_t pc) {
     return NULL;
 }
 
-rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
-    if (RV64_UNLIKELY(cpu->status == RV64_STATUS_POWEROFF ||
-                      cpu->status == RV64_STATUS_REBOOT ||
-                      cpu->status == RV64_STATUS_FAULT)) {
-        return cpu->status;
-    }
-    cpu->status = RV64_STATUS_OK;
-
+static __attribute__((noinline)) void rv64_exec_slow(rv64_state_t *cpu, const rv64_dcache_entry_t *ent, uint64_t pc) {
     uint64_t *regs = cpu->regs;
-    rv64_dcache_entry_t *dcache = cpu->dcache;
-    const rv64_tlb_entry_t *r_tlb = cpu->r_tlb;
-    const rv64_tlb_entry_t *w_tlb = cpu->w_tlb;
-
-    uint64_t pc = cpu->pc;
-    uint64_t instret = cpu->instret;
-    uint32_t tlb_gen = cpu->tlb_gen;
-    uint32_t priv = cpu->priv;
-    uint32_t icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-    uint32_t d_tlb_perm = cpu->d_tlb_perm;
-    uint32_t irq_tick = 0;
-
-    if (RV64_UNLIKELY((cpu->mip & cpu->mie) != 0)) {
-        cpu->pc = pc;
-        if (check_interrupts(cpu)) {
-            if (cpu->status != RV64_STATUS_OK) return cpu->status;
-            pc = cpu->pc;
-            priv = cpu->priv;
-            icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-            d_tlb_perm = cpu->d_tlb_perm;
-        }
-    }
-    if (RV64_UNLIKELY(cpu->wfi)) {
-        cpu->status = RV64_STATUS_WFI;
-        return RV64_STATUS_WFI;
-    }
-
-    for (uint32_t step = 0; step < max_instructions; ++step) {
-        if (RV64_UNLIKELY((++irq_tick & 63u) == 0u)) {
+    uint64_t next_pc = pc + ent->len;
+    uint32_t rd = ent->rd;
+    uint32_t rs1 = ent->rs1;
+    uint32_t rs2 = ent->rs2;
+    uint32_t insn = (ent->len == 2) ? rv64_decompress((uint16_t)ent->raw) : ent->raw;
+    uint32_t opcode = insn & 0x7Fu;
+    uint32_t f3     = (insn >> 12) & 0x7u;
+    uint32_t f7     = (insn >> 25) & 0x7Fu;
 #ifdef RV64_PROFILE
-            cpu->prof.irq_poll_calls++;
+    cpu->prof.slow_opcode_hist[opcode & 0x7Fu]++;
+    if (opcode == 0x33u && f7 == 1u) cpu->prof.slow_m64_hist[f3]++;
+    else if (opcode == 0x3Bu && f7 == 1u) cpu->prof.slow_m32_hist[f3]++;
+    else if (opcode == 0x2Fu) cpu->prof.slow_amo_hist[(f7 >> 2) & 0x1Fu]++;
 #endif
-            if (RV64_UNLIKELY((cpu->mip & cpu->mie) != 0)) {
-#ifdef RV64_PROFILE
-                cpu->prof.irq_poll_pending++;
-#endif
-                cpu->pc = pc;
-                if (check_interrupts(cpu)) {
-                    if (cpu->status != RV64_STATUS_OK) {
-                        cpu->instret = instret;
-                        cpu->cycle = instret;
-                        return cpu->status;
-                    }
-                    pc = cpu->pc;
-                    priv = cpu->priv;
-                    icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-                    d_tlb_perm = cpu->d_tlb_perm;
-                }
-            }
-        }
+    uint64_t rv1    = regs[rs1];
+    uint64_t rv2    = regs[rs2];
+    uint64_t rval   = 0;
+    uint64_t cause  = 0;
+    bool write_rd   = false;
 
-        rv64_dcache_entry_t local_ent;
-        rv64_dcache_entry_t *ent = dcache ? &dcache[(pc >> 1u) & RV64_DCACHE_MASK] : &local_ent;
-
-        if (!dcache || RV64_UNLIKELY(ent->tag != pc || ent->gen != icache_gen || ent->priv != priv)) {
-#ifdef RV64_PROFILE
-            cpu->prof.dcache_misses++;
-            if (dcache) {
-                if (ent->gen != icache_gen) cpu->prof.dcache_miss_gen++;
-                else if (ent->priv != priv) cpu->prof.dcache_miss_priv++;
-                else cpu->prof.dcache_miss_tag++;
-            }
-#endif
-            if (RV64_UNLIKELY(pc & 1ull)) {
-                cpu->instret = instret;
-                cpu->cycle = instret;
-                take_trap(cpu, RV64_CAUSE_INSTR_MISALIGNED, pc, pc);
-                if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                pc = cpu->pc;
-                priv = cpu->priv;
-                icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-                d_tlb_perm = cpu->d_tlb_perm;
-                continue;
-            }
-
-            uint16_t lo = 0;
-            uint16_t hi = 0;
-            uint32_t off = (uint32_t)(pc & 0xFFFull);
-            uint8_t *page_ptr = rv64_fetch_page_fast(cpu, pc);
-            uint32_t raw = 0;
-            uint32_t insn = 0;
-            uint8_t len = 0;
-
-            if (RV64_LIKELY(page_ptr != NULL && off <= 4092u)) {
-                lo = (uint16_t)rv64_ld_le(page_ptr + off, 2);
-                if ((lo & 3u) != 3u) {
-                    insn = rv64_decompress(lo);
-                    if (RV64_UNLIKELY(insn == 0)) {
-                        instret++;
-                        cpu->instret = instret;
-                        cpu->cycle = instret;
-                        take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, lo, pc);
-                        if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                        pc = cpu->pc;
-                        priv = cpu->priv;
-                        icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-                        d_tlb_perm = cpu->d_tlb_perm;
-                        continue;
-                    }
-                    raw = lo;
-                    len = 2;
-                } else {
-                    hi = (uint16_t)rv64_ld_le(page_ptr + off + 2u, 2);
-                    raw = (uint32_t)lo | ((uint32_t)hi << 16);
-                    insn = raw;
-                    len = 4;
-                }
-            } else {
-                uint64_t cause = 0;
-                if (!rv64_vfetch16(cpu, pc, &lo, &cause)) {
-                    cpu->instret = instret;
-                    cpu->cycle = instret;
-                    take_trap(cpu, cause, pc, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc;
-                    priv = cpu->priv;
-                    icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-                    d_tlb_perm = cpu->d_tlb_perm;
-                    continue;
-                }
-                if ((lo & 3u) != 3u) {
-                    insn = rv64_decompress(lo);
-                    if (RV64_UNLIKELY(insn == 0)) {
-                        instret++;
-                        cpu->instret = instret;
-                        cpu->cycle = instret;
-                        take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, lo, pc);
-                        if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                        pc = cpu->pc;
-                        priv = cpu->priv;
-                        icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-                        d_tlb_perm = cpu->d_tlb_perm;
-                        continue;
-                    }
-                    raw = lo;
-                    len = 2;
-                } else {
-                    if (!rv64_vfetch16(cpu, pc + 2u, &hi, &cause)) {
-                        cpu->instret = instret;
-                        cpu->cycle = instret;
-                        take_trap(cpu, cause, pc + 2u, pc);
-                        if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                        pc = cpu->pc;
-                        priv = cpu->priv;
-                        icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
-                        d_tlb_perm = cpu->d_tlb_perm;
-                        continue;
-                    }
-                    raw = (uint32_t)lo | ((uint32_t)hi << 16);
-                    insn = raw;
-                    len = 4;
-                }
-            }
-
-            rv64_decode_uop(ent, pc, insn, raw, len, icache_gen, (uint8_t)priv);
-        }
-#ifdef RV64_PROFILE
-        else { cpu->prof.dcache_hits++; }
-        if (ent->op < 64u) cpu->prof.uop_hist[ent->op]++;
-#endif
-
-        instret++;
-        uint64_t next_pc = pc + ent->len;
-        uint32_t rd = ent->rd;
-        uint32_t rs1 = ent->rs1;
-        uint32_t rs2 = ent->rs2;
-        uint64_t imm = ent->imm;
-
-        switch (ent->op) {
-        case UOP_LUI:   if (rd) regs[rd] = imm; pc = next_pc; continue;
-        case UOP_AUIPC: if (rd) regs[rd] = imm; pc = next_pc; continue;
-        case UOP_JAL:   if (rd) regs[rd] = next_pc; pc = imm; continue;
-        case UOP_JALR: {
-            uint64_t target = (regs[rs1] + imm) & ~1ull;
-            if (rd) regs[rd] = next_pc;
-            pc = target;
-            continue;
-        }
-        case UOP_BEQ:  pc = (regs[rs1] == regs[rs2]) ? imm : next_pc; continue;
-        case UOP_BNE:  pc = (regs[rs1] != regs[rs2]) ? imm : next_pc; continue;
-        case UOP_BLT:  pc = ((int64_t)regs[rs1] < (int64_t)regs[rs2]) ? imm : next_pc; continue;
-        case UOP_BGE:  pc = ((int64_t)regs[rs1] >= (int64_t)regs[rs2]) ? imm : next_pc; continue;
-        case UOP_BLTU: pc = (regs[rs1] < regs[rs2]) ? imm : next_pc; continue;
-        case UOP_BGEU: pc = (regs[rs1] >= regs[rs2]) ? imm : next_pc; continue;
-
-        case UOP_ADDI:  if (rd) regs[rd] = regs[rs1] + imm; pc = next_pc; continue;
-        case UOP_SLTI:  if (rd) regs[rd] = ((int64_t)regs[rs1] < (int64_t)imm) ? 1u : 0u; pc = next_pc; continue;
-        case UOP_SLTIU: if (rd) regs[rd] = (regs[rs1] < imm) ? 1u : 0u; pc = next_pc; continue;
-        case UOP_XORI:  if (rd) regs[rd] = regs[rs1] ^ imm; pc = next_pc; continue;
-        case UOP_ORI:   if (rd) regs[rd] = regs[rs1] | imm; pc = next_pc; continue;
-        case UOP_ANDI:  if (rd) regs[rd] = regs[rs1] & imm; pc = next_pc; continue;
-        case UOP_SLLI:  if (rd) regs[rd] = regs[rs1] << imm; pc = next_pc; continue;
-        case UOP_SRLI:  if (rd) regs[rd] = regs[rs1] >> imm; pc = next_pc; continue;
-        case UOP_SRAI:  if (rd) regs[rd] = (uint64_t)((int64_t)regs[rs1] >> imm); pc = next_pc; continue;
-        case UOP_ADDIW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] + (uint32_t)imm); pc = next_pc; continue;
-        case UOP_SLLIW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] << imm); pc = next_pc; continue;
-        case UOP_SRLIW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] >> imm); pc = next_pc; continue;
-        case UOP_SRAIW: if (rd) regs[rd] = sext32((uint32_t)((int32_t)regs[rs1] >> imm)); pc = next_pc; continue;
-
-        case UOP_ADD:  if (rd) regs[rd] = regs[rs1] + regs[rs2]; pc = next_pc; continue;
-        case UOP_SUB:  if (rd) regs[rd] = regs[rs1] - regs[rs2]; pc = next_pc; continue;
-        case UOP_SLL:  if (rd) regs[rd] = regs[rs1] << (regs[rs2] & 0x3Fu); pc = next_pc; continue;
-        case UOP_SLT:  if (rd) regs[rd] = ((int64_t)regs[rs1] < (int64_t)regs[rs2]) ? 1u : 0u; pc = next_pc; continue;
-        case UOP_SLTU: if (rd) regs[rd] = (regs[rs1] < regs[rs2]) ? 1u : 0u; pc = next_pc; continue;
-        case UOP_XOR:  if (rd) regs[rd] = regs[rs1] ^ regs[rs2]; pc = next_pc; continue;
-        case UOP_SRL:  if (rd) regs[rd] = regs[rs1] >> (regs[rs2] & 0x3Fu); pc = next_pc; continue;
-        case UOP_SRA:  if (rd) regs[rd] = (uint64_t)((int64_t)regs[rs1] >> (regs[rs2] & 0x3Fu)); pc = next_pc; continue;
-        case UOP_OR:   if (rd) regs[rd] = regs[rs1] | regs[rs2]; pc = next_pc; continue;
-        case UOP_AND:  if (rd) regs[rd] = regs[rs1] & regs[rs2]; pc = next_pc; continue;
-        case UOP_ADDW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] + (uint32_t)regs[rs2]); pc = next_pc; continue;
-        case UOP_SUBW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] - (uint32_t)regs[rs2]); pc = next_pc; continue;
-        case UOP_SLLW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] << (regs[rs2] & 0x1Fu)); pc = next_pc; continue;
-        case UOP_SRLW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] >> (regs[rs2] & 0x1Fu)); pc = next_pc; continue;
-        case UOP_SRAW: if (rd) regs[rd] = sext32((uint32_t)((int32_t)regs[rs1] >> (regs[rs2] & 0x1Fu))); pc = next_pc; continue;
-        case UOP_MUL:  if (rd) regs[rd] = regs[rs1] * regs[rs2]; pc = next_pc; continue;
-        case UOP_MULW: if (rd) regs[rd] = sext32((uint32_t)regs[rs1] * (uint32_t)regs[rs2]); pc = next_pc; continue;
-        case UOP_FENCE_NOP: pc = next_pc; continue;
-
-        case UOP_LD: {
-            uint64_t addr = regs[rs1] + imm;
-            uint8_t *hp = ((addr & 0xFFFull) <= 4088u) ? rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL) : NULL;
-            uint64_t v;
-            if (RV64_LIKELY(hp != NULL)) {
-#ifdef RV64_PROFILE
-                cpu->prof.rtlb_hits++;
-#endif
-                __builtin_memcpy(&v, hp, 8);
-            } else {
-#ifdef RV64_PROFILE
-                cpu->prof.rtlb_misses++;
-#endif
-                uint64_t cause = 0;
-                if (!rv64_vread(cpu, addr, 8, &v, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-            }
-            if (rd) regs[rd] = v;
-            pc = next_pc;
-            continue;
-        }
-        case UOP_LW:
-        case UOP_LWU: {
-            uint64_t addr = regs[rs1] + imm;
-            uint8_t *hp = ((addr & 0xFFFull) <= 4092u) ? rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL) : NULL;
-            uint32_t w;
-            if (RV64_LIKELY(hp != NULL)) {
-                __builtin_memcpy(&w, hp, 4);
-            } else {
-                uint64_t v = 0, cause = 0;
-                if (!rv64_vread(cpu, addr, 4, &v, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                w = (uint32_t)v;
-            }
-            if (rd) regs[rd] = (ent->op == UOP_LW) ? sext32(w) : (uint64_t)w;
-            pc = next_pc;
-            continue;
-        }
-        case UOP_LH:
-        case UOP_LHU: {
-            uint64_t addr = regs[rs1] + imm;
-            uint8_t *hp = ((addr & 0xFFFull) <= 4094u) ? rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL) : NULL;
-            uint16_t h;
-            if (RV64_LIKELY(hp != NULL)) {
-                __builtin_memcpy(&h, hp, 2);
-            } else {
-                uint64_t v = 0, cause = 0;
-                if (!rv64_vread(cpu, addr, 2, &v, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                h = (uint16_t)v;
-            }
-            if (rd) regs[rd] = (ent->op == UOP_LH) ? (uint64_t)(int64_t)(int16_t)h : (uint64_t)h;
-            pc = next_pc;
-            continue;
-        }
-        case UOP_LB:
-        case UOP_LBU: {
-            uint64_t addr = regs[rs1] + imm;
-            uint8_t *hp = rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL);
-            uint8_t b;
-            if (RV64_LIKELY(hp != NULL)) {
-                b = hp[0];
-            } else {
-                uint64_t v = 0, cause = 0;
-                if (!rv64_vread(cpu, addr, 1, &v, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                b = (uint8_t)v;
-            }
-            if (rd) regs[rd] = (ent->op == UOP_LB) ? (uint64_t)(int64_t)(int8_t)b : (uint64_t)b;
-            pc = next_pc;
-            continue;
-        }
-        case UOP_SD: {
-            uint64_t addr = regs[rs1] + imm;
-            uint64_t val = regs[rs2];
-            uint64_t pa_page = 0;
-            uint8_t *hp = ((addr & 0xFFFull) <= 4088u) ? rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, &pa_page) : NULL;
-            if (RV64_LIKELY(hp != NULL)) {
-#ifdef RV64_PROFILE
-                cpu->prof.wtlb_hits++;
-                if (cpu->reservation_valid) cpu->prof.res_check_active++;
-#endif
-                __builtin_memcpy(hp, &val, 8);
-                if (RV64_UNLIKELY(cpu->reservation_valid)) {
-                    uint64_t pa = pa_page + (addr & 0xFFFull);
-                    if (pa < cpu->reservation_addr + 8u && pa + 8u > cpu->reservation_addr) cpu->reservation_valid = false;
-                }
-            } else {
-#ifdef RV64_PROFILE
-                cpu->prof.wtlb_misses++;
-#endif
-                uint64_t cause = 0;
-                if (!rv64_vwrite(cpu, addr, 8, val, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
-                    cpu->pc = next_pc; cpu->instret = instret; cpu->cycle = instret;
-                    return cpu->status;
-                }
-            }
-            pc = next_pc;
-            continue;
-        }
-        case UOP_SW: {
-            uint64_t addr = regs[rs1] + imm;
-            uint32_t val = (uint32_t)regs[rs2];
-            uint64_t pa_page = 0;
-            uint8_t *hp = ((addr & 0xFFFull) <= 4092u) ? rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, &pa_page) : NULL;
-            if (RV64_LIKELY(hp != NULL)) {
-                __builtin_memcpy(hp, &val, 4);
-                if (RV64_UNLIKELY(cpu->reservation_valid)) {
-                    uint64_t pa = pa_page + (addr & 0xFFFull);
-                    if (pa < cpu->reservation_addr + 8u && pa + 4u > cpu->reservation_addr) cpu->reservation_valid = false;
-                }
-            } else {
-                uint64_t cause = 0;
-                if (!rv64_vwrite(cpu, addr, 4, val, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
-                    cpu->pc = next_pc; cpu->instret = instret; cpu->cycle = instret;
-                    return cpu->status;
-                }
-            }
-            pc = next_pc;
-            continue;
-        }
-        case UOP_SH: {
-            uint64_t addr = regs[rs1] + imm;
-            uint16_t val = (uint16_t)regs[rs2];
-            uint64_t pa_page = 0;
-            uint8_t *hp = ((addr & 0xFFFull) <= 4094u) ? rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, &pa_page) : NULL;
-            if (RV64_LIKELY(hp != NULL)) {
-                __builtin_memcpy(hp, &val, 2);
-                if (RV64_UNLIKELY(cpu->reservation_valid)) {
-                    uint64_t pa = pa_page + (addr & 0xFFFull);
-                    if (pa < cpu->reservation_addr + 8u && pa + 2u > cpu->reservation_addr) cpu->reservation_valid = false;
-                }
-            } else {
-                uint64_t cause = 0;
-                if (!rv64_vwrite(cpu, addr, 2, val, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
-                    cpu->pc = next_pc; cpu->instret = instret; cpu->cycle = instret;
-                    return cpu->status;
-                }
-            }
-            pc = next_pc;
-            continue;
-        }
-        case UOP_SB: {
-            uint64_t addr = regs[rs1] + imm;
-            uint8_t val = (uint8_t)regs[rs2];
-            uint64_t pa_page = 0;
-            uint8_t *hp = rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, &pa_page);
-            if (RV64_LIKELY(hp != NULL)) {
-                hp[0] = val;
-                if (RV64_UNLIKELY(cpu->reservation_valid)) {
-                    uint64_t pa = pa_page + (addr & 0xFFFull);
-                    if (pa < cpu->reservation_addr + 8u && pa + 1u > cpu->reservation_addr) cpu->reservation_valid = false;
-                }
-            } else {
-                uint64_t cause = 0;
-                if (!rv64_vwrite(cpu, addr, 1, val, &cause)) {
-                    cpu->instret = instret; cpu->cycle = instret;
-                    take_trap(cpu, cause, addr, pc);
-                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
-                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
-                }
-                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
-                    cpu->pc = next_pc; cpu->instret = instret; cpu->cycle = instret;
-                    return cpu->status;
-                }
-            }
-            pc = next_pc;
-            continue;
-        }
-
-        default: /* UOP_SLOW: M/A/F/D/CSR/SYSTEM/FENCE.I */
-            break;
-        }
-
-        /* Sync locals before falling into full-featured slow path */
-        cpu->pc = pc;
-        cpu->instret = instret;
-        cpu->cycle = instret;
-
-        uint32_t insn = (ent->len == 2) ? rv64_decompress((uint16_t)ent->raw) : ent->raw;
-        uint32_t opcode = insn & 0x7Fu;
-        uint32_t f3     = (insn >> 12) & 0x7u;
-        uint32_t f7     = (insn >> 25) & 0x7Fu;
-#ifdef RV64_PROFILE
-        cpu->prof.slow_opcode_hist[opcode & 0x7Fu]++;
-        if (opcode == 0x33u && f7 == 1u) cpu->prof.slow_m64_hist[f3]++;
-        else if (opcode == 0x3Bu && f7 == 1u) cpu->prof.slow_m32_hist[f3]++;
-        else if (opcode == 0x2Fu) cpu->prof.slow_amo_hist[(f7 >> 2) & 0x1Fu]++;
-#endif
-        uint64_t rv1    = regs[rs1];
-        uint64_t rv2    = regs[rs2];
-        uint64_t rval   = 0;
-        uint64_t cause  = 0;
-        bool write_rd   = false;
-
-        switch (opcode) {
+    switch (opcode) {
         case 0x37u: rval = imm_u(insn); write_rd = true; break;                /* LUI */
         case 0x17u: rval = pc + imm_u(insn); write_rd = true; break;           /* AUIPC */
         case 0x6Fu: {                                                          /* JAL */
@@ -1737,7 +1309,7 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
                     cpu->pc = next_pc;
                     cpu->wfi = true;
                     cpu->status = RV64_STATUS_WFI;
-                    return RV64_STATUS_WFI;
+                    return;
                 } else if ((insn & 0xFE007FFFu) == 0x12000073u) { /* SFENCE.VMA */
 #ifdef RV64_PROFILE
                     if (rs2 != 0) cpu->prof.sfence_asid_nonzero++;
@@ -1778,17 +1350,451 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
 
         if (write_rd && rd != 0) regs[rd] = rval;
         cpu->pc = next_pc;
-
     end_insn:
         regs[0] = 0;
+}
+
+static rv64_status_t rv64_run_switch(rv64_state_t *cpu, uint32_t max_instructions) {
+    uint64_t *regs = cpu->regs;
+    rv64_dcache_entry_t *dcache = cpu->dcache;
+    const rv64_tlb_entry_t *r_tlb = cpu->r_tlb;
+    const rv64_tlb_entry_t *w_tlb = cpu->w_tlb;
+
+    uint64_t pc = cpu->pc;
+    uint64_t base_instret = cpu->instret;
+    uint32_t tlb_gen = cpu->tlb_gen;
+    uint32_t priv = cpu->priv;
+    uint32_t icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+    uint32_t d_tlb_perm = cpu->d_tlb_perm;
+    uint32_t res_valid = cpu->reservation_valid ? 1u : 0u;
+    uint32_t irq_tick = 0;
+
+    if (RV64_UNLIKELY((cpu->mip & cpu->mie) != 0)) {
+        cpu->pc = pc;
+        if (check_interrupts(cpu)) {
+            if (cpu->status != RV64_STATUS_OK) return cpu->status;
+            pc = cpu->pc;
+            priv = cpu->priv;
+            icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+            d_tlb_perm = cpu->d_tlb_perm;
+        }
+    }
+    if (RV64_UNLIKELY(cpu->wfi)) {
+        cpu->status = RV64_STATUS_WFI;
+        return RV64_STATUS_WFI;
+    }
+
+#define SW_SYNC_STEP(s) do { cpu->instret = base_instret + (s); cpu->cycle = cpu->instret; } while (0)
+#define SW_POLL_IRQ(s) do { \
+    if (RV64_UNLIKELY((++irq_tick & 255u) == 0u)) { \
+        if (RV64_UNLIKELY((cpu->mip & cpu->mie) != 0u)) { \
+            cpu->pc = pc; \
+            if (check_interrupts(cpu)) { \
+                if (cpu->status != RV64_STATUS_OK) { SW_SYNC_STEP(s); return cpu->status; } \
+                pc = cpu->pc; \
+                priv = cpu->priv; \
+                icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; \
+                d_tlb_perm = cpu->d_tlb_perm; \
+            } \
+        } \
+    } \
+} while (0)
+
+    uint32_t step = 0;
+    while (step < max_instructions) {
+        rv64_dcache_entry_t local_ent;
+        rv64_dcache_entry_t *ent = dcache ? &dcache[(pc >> 1u) & RV64_DCACHE_MASK] : &local_ent;
+
+        if (!dcache || RV64_UNLIKELY(((ent->tag ^ pc) | (uint64_t)(ent->gen ^ icache_gen) | (uint64_t)(ent->priv ^ priv)) != 0ull)) {
+            SW_POLL_IRQ(step);
+#ifdef RV64_PROFILE
+            cpu->prof.dcache_misses++;
+            if (dcache) {
+                if (ent->gen != icache_gen) cpu->prof.dcache_miss_gen++;
+                else if (ent->priv != priv) cpu->prof.dcache_miss_priv++;
+                else cpu->prof.dcache_miss_tag++;
+            }
+#endif
+            if (RV64_UNLIKELY(pc & 1ull)) {
+                SW_SYNC_STEP(step);
+                take_trap(cpu, RV64_CAUSE_INSTR_MISALIGNED, pc, pc);
+                if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                pc = cpu->pc;
+                priv = cpu->priv;
+                icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+                d_tlb_perm = cpu->d_tlb_perm;
+                continue;
+            }
+
+            uint16_t lo = 0;
+            uint16_t hi = 0;
+            uint32_t off = (uint32_t)(pc & 0xFFFull);
+            uint8_t *page_ptr = rv64_fetch_page_fast(cpu, pc);
+            uint32_t raw = 0;
+            uint32_t insn = 0;
+            uint8_t len = 0;
+
+            if (RV64_LIKELY(page_ptr != NULL && off <= 4092u)) {
+                lo = (uint16_t)rv64_ld_le(page_ptr + off, 2);
+                if ((lo & 3u) != 3u) {
+                    insn = rv64_decompress(lo);
+                    if (RV64_UNLIKELY(insn == 0)) {
+                        step++;
+                        SW_SYNC_STEP(step);
+                        take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, lo, pc);
+                        if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                        pc = cpu->pc;
+                        priv = cpu->priv;
+                        icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+                        d_tlb_perm = cpu->d_tlb_perm;
+                        continue;
+                    }
+                    raw = lo;
+                    len = 2;
+                } else {
+                    hi = (uint16_t)rv64_ld_le(page_ptr + off + 2u, 2);
+                    raw = (uint32_t)lo | ((uint32_t)hi << 16);
+                    insn = raw;
+                    len = 4;
+                }
+            } else {
+                uint64_t cause = 0;
+                if (!rv64_vfetch16(cpu, pc, &lo, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, pc, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc;
+                    priv = cpu->priv;
+                    icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+                    d_tlb_perm = cpu->d_tlb_perm;
+                    continue;
+                }
+                if ((lo & 3u) != 3u) {
+                    insn = rv64_decompress(lo);
+                    if (RV64_UNLIKELY(insn == 0)) {
+                        step++;
+                        SW_SYNC_STEP(step);
+                        take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, lo, pc);
+                        if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                        pc = cpu->pc;
+                        priv = cpu->priv;
+                        icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+                        d_tlb_perm = cpu->d_tlb_perm;
+                        continue;
+                    }
+                    raw = lo;
+                    len = 2;
+                } else {
+                    if (!rv64_vfetch16(cpu, pc + 2u, &hi, &cause)) {
+                        SW_SYNC_STEP(step);
+                        take_trap(cpu, cause, pc + 2u, pc);
+                        if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                        pc = cpu->pc;
+                        priv = cpu->priv;
+                        icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
+                        d_tlb_perm = cpu->d_tlb_perm;
+                        continue;
+                    }
+                    raw = (uint32_t)lo | ((uint32_t)hi << 16);
+                    insn = raw;
+                    len = 4;
+                }
+            }
+
+            rv64_decode_uop(ent, pc, insn, raw, len, icache_gen, (uint8_t)priv);
+        }
+#ifdef RV64_PROFILE
+        else { cpu->prof.dcache_hits++; }
+        if (ent->op < 64u) cpu->prof.uop_hist[ent->op]++;
+#endif
+
+        step++;
+        uint64_t next_pc = pc + ent->len;
+        uint32_t rd = ent->rd;
+        uint32_t rs1 = ent->rs1;
+        uint32_t rs2 = ent->rs2;
+        uint64_t imm = ent->imm;
+
+        switch (ent->op) {
+        case UOP_LUI:   regs[rd] = imm; pc = next_pc; continue;
+        case UOP_AUIPC: regs[rd] = imm; pc = next_pc; continue;
+        case UOP_JAL:   if (rd) regs[rd] = next_pc; pc = imm; SW_POLL_IRQ(step); continue;
+        case UOP_JALR: {
+            uint64_t target = (regs[rs1] + imm) & ~1ull;
+            if (rd) regs[rd] = next_pc;
+            pc = target;
+            SW_POLL_IRQ(step);
+            continue;
+        }
+        case UOP_BEQ:  pc = (regs[rs1] == regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+        case UOP_BNE:  pc = (regs[rs1] != regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+        case UOP_BLT:  pc = ((int64_t)regs[rs1] < (int64_t)regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+        case UOP_BGE:  pc = ((int64_t)regs[rs1] >= (int64_t)regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+        case UOP_BLTU: pc = (regs[rs1] < regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+        case UOP_BGEU: pc = (regs[rs1] >= regs[rs2]) ? imm : next_pc; SW_POLL_IRQ(step); continue;
+
+        case UOP_ADDI:  regs[rd] = regs[rs1] + imm; pc = next_pc; continue;
+        case UOP_SLTI:  regs[rd] = ((int64_t)regs[rs1] < (int64_t)imm) ? 1u : 0u; pc = next_pc; continue;
+        case UOP_SLTIU: regs[rd] = (regs[rs1] < imm) ? 1u : 0u; pc = next_pc; continue;
+        case UOP_XORI:  regs[rd] = regs[rs1] ^ imm; pc = next_pc; continue;
+        case UOP_ORI:   regs[rd] = regs[rs1] | imm; pc = next_pc; continue;
+        case UOP_ANDI:  regs[rd] = regs[rs1] & imm; pc = next_pc; continue;
+        case UOP_SLLI:  regs[rd] = regs[rs1] << imm; pc = next_pc; continue;
+        case UOP_SRLI:  regs[rd] = regs[rs1] >> imm; pc = next_pc; continue;
+        case UOP_SRAI:  regs[rd] = (uint64_t)((int64_t)regs[rs1] >> imm); pc = next_pc; continue;
+        case UOP_ADDIW: regs[rd] = sext32((uint32_t)regs[rs1] + (uint32_t)imm); pc = next_pc; continue;
+        case UOP_SLLIW: regs[rd] = sext32((uint32_t)regs[rs1] << imm); pc = next_pc; continue;
+        case UOP_SRLIW: regs[rd] = sext32((uint32_t)regs[rs1] >> imm); pc = next_pc; continue;
+        case UOP_SRAIW: regs[rd] = sext32((uint32_t)((int32_t)regs[rs1] >> imm)); pc = next_pc; continue;
+
+        case UOP_ADD:  regs[rd] = regs[rs1] + regs[rs2]; pc = next_pc; continue;
+        case UOP_SUB:  regs[rd] = regs[rs1] - regs[rs2]; pc = next_pc; continue;
+        case UOP_SLL:  regs[rd] = regs[rs1] << (regs[rs2] & 0x3Fu); pc = next_pc; continue;
+        case UOP_SLT:  regs[rd] = ((int64_t)regs[rs1] < (int64_t)regs[rs2]) ? 1u : 0u; pc = next_pc; continue;
+        case UOP_SLTU: regs[rd] = (regs[rs1] < regs[rs2]) ? 1u : 0u; pc = next_pc; continue;
+        case UOP_XOR:  regs[rd] = regs[rs1] ^ regs[rs2]; pc = next_pc; continue;
+        case UOP_SRL:  regs[rd] = regs[rs1] >> (regs[rs2] & 0x3Fu); pc = next_pc; continue;
+        case UOP_SRA:  regs[rd] = (uint64_t)((int64_t)regs[rs1] >> (regs[rs2] & 0x3Fu)); pc = next_pc; continue;
+        case UOP_OR:   regs[rd] = regs[rs1] | regs[rs2]; pc = next_pc; continue;
+        case UOP_AND:  regs[rd] = regs[rs1] & regs[rs2]; pc = next_pc; continue;
+        case UOP_ADDW: regs[rd] = sext32((uint32_t)regs[rs1] + (uint32_t)regs[rs2]); pc = next_pc; continue;
+        case UOP_SUBW: regs[rd] = sext32((uint32_t)regs[rs1] - (uint32_t)regs[rs2]); pc = next_pc; continue;
+        case UOP_SLLW: regs[rd] = sext32((uint32_t)regs[rs1] << (regs[rs2] & 0x1Fu)); pc = next_pc; continue;
+        case UOP_SRLW: regs[rd] = sext32((uint32_t)regs[rs1] >> (regs[rs2] & 0x1Fu)); pc = next_pc; continue;
+        case UOP_SRAW: regs[rd] = sext32((uint32_t)((int32_t)regs[rs1] >> (regs[rs2] & 0x1Fu))); pc = next_pc; continue;
+        case UOP_MUL:  regs[rd] = regs[rs1] * regs[rs2]; pc = next_pc; continue;
+        case UOP_MULW: regs[rd] = sext32((uint32_t)regs[rs1] * (uint32_t)regs[rs2]); pc = next_pc; continue;
+        case UOP_FENCE_NOP: pc = next_pc; continue;
+
+        case UOP_LD: {
+            uint64_t addr = regs[rs1] + imm;
+            uint8_t *hp = ((addr & 0xFFFull) <= 4088u) ? rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL) : NULL;
+            uint64_t v;
+            if (RV64_LIKELY(hp != NULL)) {
+#ifdef RV64_PROFILE
+                cpu->prof.rtlb_hits++;
+#endif
+                __builtin_memcpy(&v, hp, 8);
+            } else {
+#ifdef RV64_PROFILE
+                cpu->prof.rtlb_misses++;
+#endif
+                uint64_t cause = 0;
+                if (!rv64_vread(cpu, addr, 8, &v, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+            }
+            regs[rd] = v; regs[0] = 0;
+            pc = next_pc;
+            continue;
+        }
+        case UOP_LW:
+        case UOP_LWU: {
+            uint64_t addr = regs[rs1] + imm;
+            uint8_t *hp = ((addr & 0xFFFull) <= 4092u) ? rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL) : NULL;
+            uint32_t w;
+            if (RV64_LIKELY(hp != NULL)) {
+                __builtin_memcpy(&w, hp, 4);
+            } else {
+                uint64_t v = 0, cause = 0;
+                if (!rv64_vread(cpu, addr, 4, &v, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                w = (uint32_t)v;
+            }
+            regs[rd] = (ent->op == UOP_LW) ? sext32(w) : (uint64_t)w; regs[0] = 0;
+            pc = next_pc;
+            continue;
+        }
+        case UOP_LH:
+        case UOP_LHU: {
+            uint64_t addr = regs[rs1] + imm;
+            uint8_t *hp = ((addr & 0xFFFull) <= 4094u) ? rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL) : NULL;
+            uint16_t h;
+            if (RV64_LIKELY(hp != NULL)) {
+                __builtin_memcpy(&h, hp, 2);
+            } else {
+                uint64_t v = 0, cause = 0;
+                if (!rv64_vread(cpu, addr, 2, &v, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                h = (uint16_t)v;
+            }
+            regs[rd] = (ent->op == UOP_LH) ? (uint64_t)(int64_t)(int16_t)h : (uint64_t)h; regs[0] = 0;
+            pc = next_pc;
+            continue;
+        }
+        case UOP_LB:
+        case UOP_LBU: {
+            uint64_t addr = regs[rs1] + imm;
+            uint8_t *hp = rv64_tlb_lookup_fast(r_tlb, tlb_gen, d_tlb_perm, addr, NULL);
+            uint8_t b;
+            if (RV64_LIKELY(hp != NULL)) {
+                b = hp[0];
+            } else {
+                uint64_t v = 0, cause = 0;
+                if (!rv64_vread(cpu, addr, 1, &v, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                b = (uint8_t)v;
+            }
+            regs[rd] = (ent->op == UOP_LB) ? (uint64_t)(int64_t)(int8_t)b : (uint64_t)b; regs[0] = 0;
+            pc = next_pc;
+            continue;
+        }
+        case UOP_SD: {
+            uint64_t addr = regs[rs1] + imm;
+            uint64_t val = regs[rs2];
+            uint64_t pa_page = 0;
+            uint8_t *hp = ((addr & 0xFFFull) <= 4088u) ? rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, res_valid ? &pa_page : NULL) : NULL;
+            if (RV64_LIKELY(hp != NULL)) {
+#ifdef RV64_PROFILE
+                cpu->prof.wtlb_hits++;
+                if (res_valid) cpu->prof.res_check_active++;
+#endif
+                __builtin_memcpy(hp, &val, 8);
+                if (RV64_UNLIKELY(res_valid)) {
+                    uint64_t pa = pa_page + (addr & 0xFFFull);
+                    if (pa < cpu->reservation_addr + 8u && pa + 8u > cpu->reservation_addr) {
+                        cpu->reservation_valid = false; res_valid = 0u;
+                    }
+                }
+            } else {
+#ifdef RV64_PROFILE
+                cpu->prof.wtlb_misses++;
+#endif
+                uint64_t cause = 0;
+                if (!rv64_vwrite(cpu, addr, 8, val, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
+                    cpu->pc = next_pc; SW_SYNC_STEP(step);
+                    return cpu->status;
+                }
+            }
+            pc = next_pc;
+            continue;
+        }
+        case UOP_SW: {
+            uint64_t addr = regs[rs1] + imm;
+            uint32_t val = (uint32_t)regs[rs2];
+            uint64_t pa_page = 0;
+            uint8_t *hp = ((addr & 0xFFFull) <= 4092u) ? rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, res_valid ? &pa_page : NULL) : NULL;
+            if (RV64_LIKELY(hp != NULL)) {
+                __builtin_memcpy(hp, &val, 4);
+                if (RV64_UNLIKELY(res_valid)) {
+                    uint64_t pa = pa_page + (addr & 0xFFFull);
+                    if (pa < cpu->reservation_addr + 8u && pa + 4u > cpu->reservation_addr) {
+                        cpu->reservation_valid = false; res_valid = 0u;
+                    }
+                }
+            } else {
+                uint64_t cause = 0;
+                if (!rv64_vwrite(cpu, addr, 4, val, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
+                    cpu->pc = next_pc; SW_SYNC_STEP(step);
+                    return cpu->status;
+                }
+            }
+            pc = next_pc;
+            continue;
+        }
+        case UOP_SH: {
+            uint64_t addr = regs[rs1] + imm;
+            uint16_t val = (uint16_t)regs[rs2];
+            uint64_t pa_page = 0;
+            uint8_t *hp = ((addr & 0xFFFull) <= 4094u) ? rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, res_valid ? &pa_page : NULL) : NULL;
+            if (RV64_LIKELY(hp != NULL)) {
+                __builtin_memcpy(hp, &val, 2);
+                if (RV64_UNLIKELY(res_valid)) {
+                    uint64_t pa = pa_page + (addr & 0xFFFull);
+                    if (pa < cpu->reservation_addr + 8u && pa + 2u > cpu->reservation_addr) {
+                        cpu->reservation_valid = false; res_valid = 0u;
+                    }
+                }
+            } else {
+                uint64_t cause = 0;
+                if (!rv64_vwrite(cpu, addr, 2, val, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
+                    cpu->pc = next_pc; SW_SYNC_STEP(step);
+                    return cpu->status;
+                }
+            }
+            pc = next_pc;
+            continue;
+        }
+        case UOP_SB: {
+            uint64_t addr = regs[rs1] + imm;
+            uint8_t val = (uint8_t)regs[rs2];
+            uint64_t pa_page = 0;
+            uint8_t *hp = rv64_tlb_lookup_fast(w_tlb, tlb_gen, d_tlb_perm, addr, res_valid ? &pa_page : NULL);
+            if (RV64_LIKELY(hp != NULL)) {
+                hp[0] = val;
+                if (RV64_UNLIKELY(res_valid)) {
+                    uint64_t pa = pa_page + (addr & 0xFFFull);
+                    if (pa < cpu->reservation_addr + 8u && pa + 1u > cpu->reservation_addr) {
+                        cpu->reservation_valid = false; res_valid = 0u;
+                    }
+                }
+            } else {
+                uint64_t cause = 0;
+                if (!rv64_vwrite(cpu, addr, 1, val, &cause)) {
+                    SW_SYNC_STEP(step);
+                    take_trap(cpu, cause, addr, pc);
+                    if (cpu->status != RV64_STATUS_OK) return cpu->status;
+                    pc = cpu->pc; priv = cpu->priv; icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen; d_tlb_perm = cpu->d_tlb_perm; continue;
+                }
+                if (RV64_UNLIKELY(cpu->status != RV64_STATUS_OK)) {
+                    cpu->pc = next_pc; SW_SYNC_STEP(step);
+                    return cpu->status;
+                }
+            }
+            pc = next_pc;
+            continue;
+        }
+
+        default: /* UOP_SLOW: M/A/F/D/CSR/SYSTEM/FENCE.I */
+            break;
+        }
+
+        /* Sync locals before falling into full-featured slow path */
+        cpu->pc = pc;
+        SW_SYNC_STEP(step);
+
+        rv64_exec_slow(cpu, ent, pc);
         if (cpu->status != RV64_STATUS_OK) return cpu->status;
         pc = cpu->pc;
-        instret = cpu->instret;
+        base_instret = cpu->instret - step;
         tlb_gen = cpu->tlb_gen;
         priv = cpu->priv;
         icache_gen = (priv == RV64_PRIV_U) ? cpu->u_icache_gen : cpu->icache_gen;
         d_tlb_perm = cpu->d_tlb_perm;
-        /* Check newly unmasked or pending interrupts right after CSR/MRET/SRET/ECALL */
+        res_valid = cpu->reservation_valid ? 1u : 0u;
         if (RV64_UNLIKELY((cpu->mip & cpu->mie) != 0)) {
             if (check_interrupts(cpu)) {
                 if (cpu->status != RV64_STATUS_OK) return cpu->status;
@@ -1799,9 +1805,29 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
             }
         }
     }
-
     cpu->pc = pc;
-    cpu->instret = instret;
-    cpu->cycle = instret;
+    SW_SYNC_STEP(step);
     return cpu->status;
+#undef SW_SYNC_STEP
+#undef SW_POLL_IRQ
+}
+
+#ifdef RV64_TAILCALL
+#include "rv64_tc.inc"
+#endif
+
+
+rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions) {
+    if (RV64_UNLIKELY(cpu->status == RV64_STATUS_POWEROFF ||
+                      cpu->status == RV64_STATUS_REBOOT ||
+                      cpu->status == RV64_STATUS_FAULT)) {
+        return cpu->status;
+    }
+    cpu->status = RV64_STATUS_OK;
+#ifdef RV64_TAILCALL
+    if (RV64_LIKELY(cpu->dcache != NULL)) {
+        return rv64_run_tc(cpu, max_instructions);
+    }
+#endif
+    return rv64_run_switch(cpu, max_instructions);
 }

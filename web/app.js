@@ -770,7 +770,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=22");
+const worker = new Worker("worker.js?v=23");
 let selectedArch = "rv32";
 let currentIsoFile = null;
 let netState = "off";
@@ -896,7 +896,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "65.8 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
+    ? "66.2 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   lblInitrd.classList.toggle("hidden", !is64);
