@@ -771,7 +771,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=25");
+const worker = new Worker("worker.js?v=26");
 let jitEnabled = false;
 try {
   jitEnabled = localStorage.getItem("rvemu-jit") === "1";
@@ -781,9 +781,13 @@ function updateJitBtn(jitStats) {
   btnJitToggle.classList.toggle("net-on", jitEnabled);
   btnJitToggle.textContent = jitEnabled ? "JIT ON" : "JIT OFF";
   if (jitStats && jitEnabled) {
-    btnJitToggle.title = `Wasm JIT ON · ${jitStats.activeBlocks} blocks (${jitStats.compiled} compiled, ${jitStats.sideExitBlocks || 0} side-exit, ${jitStats.demoted || 0} demoted, ${jitStats.runs} runs, ${jitStats.exitsMiss} bails${jitStats.disabled ? ", DISABLED" : ""})`;
+    if (typeof jitStats.coveragePct === "number") {
+      btnJitToggle.title = `Wasm Arena DBT ON · ${jitStats.activeArenas} arenas / ${jitStats.activeBlocks} blocks (cov ${jitStats.coveragePct}%, ${jitStats.arenaEntries} entries, ${Math.round(jitStats.compileMs || 0)}ms compile${jitStats.disabled ? ", DISABLED" : ""})`;
+    } else {
+      btnJitToggle.title = `Wasm JIT ON · ${jitStats.activeBlocks} blocks (${jitStats.compiled} compiled, ${jitStats.sideExitBlocks || 0} side-exit, ${jitStats.demoted || 0} demoted, ${jitStats.runs} runs, ${jitStats.exitsMiss} bails${jitStats.disabled ? ", DISABLED" : ""})`;
+    }
   } else {
-    btnJitToggle.title = "Experimental pure-JS Wasm JIT (RV64I+C+MUL/MULW)";
+    btnJitToggle.title = "Experimental pure-JS Wasm Code Arena DBT (RV64IM+C)";
   }
 }
 updateJitBtn(null);

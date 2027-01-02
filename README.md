@@ -4,7 +4,7 @@
 
 - **在线体验**：https://amm2034567.github.io/rvemu/
 - **`web/rv32emu.wasm`**：**~8.7 KB**（RV32IMA + Zicsr + 内置裸机交互式 Demo Shell）
-- **`web/rv64emu.wasm`**：**70.9 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB（`perm` 位掩码免 `SUM`/`MXR` 刷新）+ 64K 预解码 `dcache`（内核态 `S` 常驻、`rd==0` 折 NOP、批结算 `instret`）+ PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + `virtio-gpu` 2D（含 `cursorq` 硬件光标叠加层）+ 双 `virtio-input` + 可选实验性纯 JS **Wasm JIT** `web/jit.js`（Phase 3B，含 `jit_tab` 与 Trace+Side-Exits，默认 OFF））
+- **`web/rv64emu.wasm`**：**70.9 KB**（RV64GC / IMAFDC + Sv39 + 2048-entry TLB（`perm` 位掩码免 `SUM`/`MXR` 刷新）+ 64K 预解码 `dcache`（内核态 `S` 常驻、`rd==0` 折 NOP、批结算 `instret`）+ PLIC + 内置 SBI + `goldfish-rtc` + 双 `virtio-blk` + `virtio-net` + `simple-framebuffer` + `virtio-gpu` 2D（含 `cursorq` 硬件光标叠加层）+ 双 `virtio-input` + 可选实验性纯 JS **Wasm Code Arena DBT** `web/jit_arena.js`（Stage 4B `$hub` + `call_indirect`，默认 OFF，浏览器实测峰值 **`194.6 MIPS`**））
 
 ## 已实测跑通的系统
 
@@ -56,7 +56,8 @@ web/
   dtb.js                   # 纯 JS Flattened Device Tree (FDT/DTB) 生成器（含 riscv,isa-extensions）
   extfs.js                 # 纯 JS ext2 读写+格式化 / ext3-ext4 只读驱动（驱动 Files… 文件浏览器）
   fzstd.js                 # 零依赖纯 JS zstd 解压器（MIT，8.4 KB，用于 EFI zboot-zstd）
-  jit.js                   # 零依赖纯 JS RV64IM(C)→Wasm 动态二进制翻译器（Phase 3B，含 jit_tab 与 4-exit Trace，默认 OFF）
+  jit.js                   # 阶段 3B 单循环 Wasm JIT（暂留作对照）
+  jit_arena.js             # 零依赖纯 JS Superblock Code Arena + 纯 Wasm $hub DBT（Stage 4B，默认 OFF，峰值 194.6 MIPS）
   iso.js                   # ISO 9660 + Rock Ridge 解析 + gzip / zstd / EFI zboot / ELF64 扁平化
   input.js                 # DOM 键鼠 → Linux evdev 事件映射（105 键 + 绝对坐标）
   net.js                   # 纯 JS L2/L3/L4 虚拟路由器（ARP/IPv4/ICMP/DHCP/TCP/UDP，预留 Wisp 接口）

@@ -281,8 +281,20 @@ uint32_t emu_get_fault_cause(void) { return (uint32_t)(g_cpu.fault_cause & 0xFFF
 WASM_EXPORT("emu_get_fault_tval")
 uint32_t emu_get_fault_tval(void) { return (uint32_t)(g_cpu.fault_tval & 0xFFFFFFFFull); }
 
-/* --- Self-describing ABI table for pure-JS Wasm JIT (web/jit.js) --- */
-static uint32_t g_jit_abi[32];
+/* Stage 4B Arena Hub tables (BSS, 0 B in .wasm) */
+typedef struct {
+    uint32_t pc_lo;
+    uint32_t pc_hi;
+    uint16_t arena_slot; /* 0 = empty, 1..MAX_ARENAS */
+    uint16_t entry_idx;
+    uint32_t epoch;
+} rv64_arena_ht_t;
+
+static rv64_arena_ht_t g_arena_ht[65536u];
+static uint16_t g_arena_miss_hits[4096u];
+
+/* --- Self-describing ABI table for pure-JS Wasm JIT (web/jit.js & web/jit_arena.js) --- */
+static uint32_t g_jit_abi[36];
 
 WASM_EXPORT("emu_jit_abi_ptr")
 uint32_t emu_jit_abi_ptr(void) {
@@ -318,6 +330,10 @@ uint32_t emu_jit_abi_ptr(void) {
     g_jit_abi[29] = (uint32_t)offsetof(rv64_state_t, jit_tab_pc);
     g_jit_abi[30] = (uint32_t)offsetof(rv64_state_t, jit_tab_state);
     g_jit_abi[31] = (uint32_t)RV64_JIT_TAB_MASK;
+    g_jit_abi[32] = (uint32_t)offsetof(rv64_state_t, satp);
+    g_jit_abi[33] = (uint32_t)(uintptr_t)g_arena_ht;
+    g_jit_abi[34] = (uint32_t)(uintptr_t)g_arena_miss_hits;
+    g_jit_abi[35] = 65535u;
     return (uint32_t)(uintptr_t)g_jit_abi;
 }
 

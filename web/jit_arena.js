@@ -69,17 +69,19 @@
   const W = {
     I32: 0x7f, I64: 0x7e, VOID: 0x40,
     BLOCK: 0x02, LOOP: 0x03, IF: 0x04, ELSE: 0x05, END: 0x0b,
-    BR: 0x0c, BR_IF: 0x0d, BR_TABLE: 0x0e, RET: 0x0f, DROP: 0x1a,
+    BR: 0x0c, BR_IF: 0x0d, BR_TABLE: 0x0e, RET: 0x0f,
+    CALL: 0x10, CALL_INDIRECT: 0x11, DROP: 0x1a,
     LOCAL_GET: 0x20, LOCAL_SET: 0x21, LOCAL_TEE: 0x22,
+    GLOBAL_GET: 0x23, GLOBAL_SET: 0x24,
     I32_LOAD: 0x28, I64_LOAD: 0x29,
-    I32_LOAD8_U: 0x2d,
+    I32_LOAD8_U: 0x2d, I32_LOAD16_U: 0x2f,
     I64_LOAD8_S: 0x30, I64_LOAD8_U: 0x31,
     I64_LOAD16_S: 0x32, I64_LOAD16_U: 0x33,
     I64_LOAD32_S: 0x34, I64_LOAD32_U: 0x35,
-    I64_STORE: 0x37,
+    I32_STORE16: 0x3b, I64_STORE: 0x37,
     I64_STORE8: 0x3c, I64_STORE16: 0x3d, I64_STORE32: 0x3e,
     I32_CONST: 0x41, I64_CONST: 0x42,
-    I32_EQZ: 0x45, I32_EQ: 0x46, I32_NE: 0x47, I32_LT_S: 0x48, I32_LT_U: 0x49, I32_GT_U: 0x4b, I32_GE_S: 0x4e, I32_GE_U: 0x4f,
+    I32_EQZ: 0x45, I32_EQ: 0x46, I32_NE: 0x47, I32_LT_S: 0x48, I32_LT_U: 0x49, I32_GT_S: 0x4a, I32_GT_U: 0x4b, I32_LE_S: 0x4c, I32_LE_U: 0x4d, I32_GE_S: 0x4e, I32_GE_U: 0x4f,
     I64_EQZ: 0x50, I64_EQ: 0x51, I64_NE: 0x52, I64_LT_S: 0x53, I64_LT_U: 0x54, I64_GE_S: 0x59, I64_GE_U: 0x5a,
     I32_ADD: 0x6a, I32_SUB: 0x6b, I32_MUL: 0x6c,
     I32_DIV_S: 0x6d, I32_DIV_U: 0x6e, I32_REM_S: 0x6f, I32_REM_U: 0x70,
@@ -298,7 +300,7 @@
     const KERNEL_ONLY = cfg.kernelOnly !== false; // Stage 4A defaults to S-mode only
 
     const abiPtr = wasmExports.emu_jit_abi_ptr();
-    const u32 = new Uint32Array(wasmExports.memory.buffer, abiPtr, 32);
+    const u32 = new Uint32Array(wasmExports.memory.buffer, abiPtr, 36);
     const abi = {
       cpuPtr: u32[0],
       offRegs: u32[1],
@@ -329,7 +331,25 @@
       offJitKGen: u32[26],
       offFlushVaddrSeq: u32[27],
       offLastFlushVpn: u32[28],
+      offSatp: u32[32],
+      htPtr: u32[33],
+      missHitsPtr: u32[34],
+      htMask: u32[35] || 16383,
     };
+
+    const hasHubAbi = abi.htPtr > 0 && abi.missHitsPtr > 0 && typeof wasmExports.emu_run === "function";
+    const FALLBACK_SLICE = cfg.fallbackSlice || 64;
+    const BATCH_SEEDS = cfg.batchSeeds || 16;
+
+    // Shared WebAssembly.Table for Stage 4B zero-JS-bounce call_indirect dispatch
+    const arenaTable = hasHubAbi
+      ? new WebAssembly.Table({ element: "anyfunc", initial: MAX_ARENAS + 2 })
+      : null;
+    const arenaBySlot = new Array(MAX_ARENAS + 2).fill(null);
+    const freeSlots = [];
+    for (let s = MAX_ARENAS; s >= 1; s--) freeSlots.push(s);
+    let curEpoch = 1;
+    let hubInst = null;
 
     const arenas = []; // array of Arena objects
     const pcToArena = new Map(); // pcBig -> { arena, idx }
@@ -348,16 +368,47 @@
     let cachedU32 = null;
     let epochMisses = 0;
 
-    // Zero-BigInt direct-mapped hot dispatch table (16K entries, exact 64-bit pcLo+pcHi tag!)
-    const HT_SIZE = 16384;
-    const HT_MASK = HT_SIZE - 1;
+    // Zero-BigInt direct-mapped hot dispatch table (64K entries, exact 64-bit pcLo+pcHi tag!)
+    const HT_SIZE = abi.htMask + 1;
+    const HT_MASK = abi.htMask;
     const htPcLo = new Uint32Array(HT_SIZE);
     const htPcHi = new Uint32Array(HT_SIZE);
     const htIdx = new Int32Array(HT_SIZE).fill(-1);
     const htArena = new Array(HT_SIZE).fill(null);
 
     function htHash(lo, hi) {
-      return (((lo >>> 1) ^ (lo >>> 15) ^ (hi * 2654435761)) >>> 0) & HT_MASK;
+      return (((lo >>> 1) ^ (lo >>> 15) ^ Math.imul(hi, 2654435761)) >>> 0) & HT_MASK;
+    }
+    function writeMemHt(pcBig, slot, idx, epoch) {
+      if (!hasHubAbi) return;
+      viewDV();
+      const lo = Number(pcBig & 0xffffffffn) >>> 0;
+      const hi = Number((pcBig >> 32n) & 0xffffffffn) >>> 0;
+      const h = htHash(lo, hi);
+      const base = (abi.htPtr >>> 2) + h * 4;
+      cachedU32[base] = lo;
+      cachedU32[base + 1] = hi;
+      cachedU32[base + 2] = (slot & 0xffff) | ((idx & 0xffff) << 16);
+      cachedU32[base + 3] = epoch >>> 0;
+    }
+    function clearMemHtIfMatch(pcBig, slot) {
+      if (!hasHubAbi) return;
+      viewDV();
+      const lo = Number(pcBig & 0xffffffffn) >>> 0;
+      const hi = Number((pcBig >> 32n) & 0xffffffffn) >>> 0;
+      const h = htHash(lo, hi);
+      const base = (abi.htPtr >>> 2) + h * 4;
+      if (cachedU32[base] === lo && cachedU32[base + 1] === hi && (cachedU32[base + 2] & 0xffff) === slot) {
+        cachedU32[base + 2] = 0;
+        cachedU32[base + 3] = 0;
+      }
+    }
+    function stampArenaEpoch(arena, epoch) {
+      if (!hasHubAbi || !arena.slot) return;
+      viewDV();
+      for (let i = 0; i < arena.blocks.length; i++) {
+        writeMemHt(arena.blocks[i].entryPc, arena.slot, i, epoch);
+      }
     }
     function htInsert(pcBig, arena, idx) {
       const lo = Number(pcBig & 0xffffffffn) >>> 0;
@@ -367,6 +418,7 @@
       htPcHi[h] = hi;
       htIdx[h] = idx;
       htArena[h] = arena;
+      if (arena.slot) writeMemHt(pcBig, arena.slot, idx, curEpoch);
     }
     function htRemove(pcBig, arena) {
       const lo = Number(pcBig & 0xffffffffn) >>> 0;
@@ -376,6 +428,7 @@
         htArena[h] = null;
         htIdx[h] = -1;
       }
+      if (arena.slot) clearMemHtIfMatch(pcBig, arena.slot);
     }
 
     let stats = {
@@ -437,8 +490,14 @@
         if (cur && cur.arena === arena) pcToArena.delete(pc);
         htRemove(pc, arena);
       }
+      if (arena.slot) {
+        arenaBySlot[arena.slot] = null;
+        freeSlots.push(arena.slot);
+        arena.slot = 0;
+      }
       const pos = arenas.indexOf(arena);
       if (pos >= 0) arenas.splice(pos, 1);
+      syncHubState();
     }
 
     function syncInvalidations() {
@@ -477,17 +536,27 @@
       }
     }
 
+    const ramPtr = typeof wasmExports.emu_ram_ptr === "function" ? wasmExports.emu_ram_ptr() : 0;
+    const ramSize = typeof wasmExports.emu_ram_size === "function" ? wasmExports.emu_ram_size() : 0;
+    const RAM_BASE_BIG = 0x80000000n;
+
     function revalidateArena(arena) {
       viewDV();
       const pagePtrs = new Map();
       for (const [vpn, expectedPaddr] of arena.vpns) {
         const t = fetchHostPtrAndPaddr(vpn << 12n);
-        if (!t) return false; // i_tlb entry not filled yet; retry later without dropping!
-        if (t.paddr !== expectedPaddr) {
-          dropArena(arena);
+        if (t) {
+          if (t.paddr !== expectedPaddr) {
+            dropArena(arena);
+            return false;
+          }
+          pagePtrs.set(vpn, t.hostPtr);
+        } else if (ramPtr && expectedPaddr >= RAM_BASE_BIG && expectedPaddr + 4096n <= RAM_BASE_BIG + BigInt(ramSize)) {
+          // Page temporarily absent from i_tlb: verify rawSig directly against backing RAM!
+          pagePtrs.set(vpn, ramPtr + Number(expectedPaddr - RAM_BASE_BIG));
+        } else {
           return false;
         }
-        pagePtrs.set(vpn, t.hostPtr);
       }
       if (arena.needCodeReval) {
         // Fast flat typed-array verification of raw instruction words
@@ -508,6 +577,7 @@
         arena.needCodeReval = false;
       }
       arena.needPaddrReval = false;
+      if (arena.slot) stampArenaEpoch(arena, curEpoch);
       stats.revalidated++;
       return true;
     }
@@ -1213,9 +1283,11 @@
       try {
         const mod = new WebAssembly.Module(bytes);
         const inst = new WebAssembly.Instance(mod, { env: { memory: wasmExports.memory } });
+        const slot = (hasHubAbi && freeSlots.length > 0) ? freeSlots.pop() : 0;
         const arena = {
           fn: inst.exports.run,
           priv,
+          slot,
           blocks,
           pcToIdx,
           vpns,
@@ -1233,12 +1305,17 @@
           }
           dropArena(arenas[minIdx]);
         }
+        if (slot) {
+          arenaBySlot[slot] = arena;
+          arenaTable.set(slot, arena.fn);
+        }
         arenas.push(arena);
         for (let i = 0; i < blocks.length; i++) {
           const epc = blocks[i].entryPc;
           pcToArena.set(epc, { arena, idx: i });
           htInsert(epc, arena, i);
         }
+        syncHubState();
         stats.arenas++;
         stats.blocks += blocks.length;
         stats.compileMs += performance.now() - t0;
@@ -1250,10 +1327,9 @@
       }
     }
 
-    const BATCH_SEEDS = cfg.batchSeeds || 16;
-
     function maybeCompilePending() {
-      if (disabled || pendingSeeds.length < BATCH_SEEDS) return;
+      const needBatch = arenas.length >= ((MAX_ARENAS * 3) >>> 2) ? 1 : BATCH_SEEDS;
+      if (disabled || pendingSeeds.length < needBatch) return;
       if (arenas.length >= MAX_ARENAS) {
         // Stop thrashing once arena budget is filled (keep compiled hot working set!)
         pendingSeeds.length = 0;
@@ -1297,7 +1373,7 @@
       while (rem > 0 && hops < 128) {
         const lo = u32m[wPcLo];
         const hi = u32m[wPcHi];
-        const h = (((lo >>> 1) ^ (lo >>> 15) ^ (hi * 2654435761)) >>> 0) & HT_MASK;
+        const h = (((lo >>> 1) ^ (lo >>> 15) ^ Math.imul(hi, 2654435761)) >>> 0) & HT_MASK;
         const arena = htArena[h];
         if (!arena || htPcLo[h] !== lo || htPcHi[h] !== hi) return 1;
         if ((arena.needPaddrReval || arena.needCodeReval) && !revalidateArena(arena)) return 1;
@@ -1351,6 +1427,393 @@
       }
     }
 
+    function syncHubState() {
+      if (!hubInst) return;
+      const canCompile = (!disabled && arenas.length < MAX_ARENAS) ? 1 : 0;
+      // Reserve last 25% of arenas for high-threshold (256-hit) late-boot hotspots (e.g. memcpy/strlen!)
+      const thresh = arenas.length >= ((MAX_ARENAS * 3) >>> 2) ? Math.max(HOT_THRESHOLD * 16, 256) : HOT_THRESHOLD;
+      hubInst.exports.set_state(curEpoch, FALLBACK_SLICE, KERNEL_ONLY ? 1 : 0, thresh, canCompile);
+      hubInst.exports.set_sync(curEpoch, lastFlushVaddrSeq, lastKGen);
+    }
+
+    function buildHub() {
+      if (!hasHubAbi) return null;
+      const cpu = abi.cpuPtr;
+      const pPcLo = cpu + abi.offPc;
+      const pPcHi = pPcLo + 4;
+      const pPriv = cpu + abi.offPriv;
+      const pInsLo = cpu + abi.offInstret;
+      const pSeq = cpu + abi.offFlushVaddrSeq;
+      const pKGen = cpu + abi.offJitKGen;
+      const htPtr = abi.htPtr;
+      const mhPtr = abi.missHitsPtr;
+      const htMask = abi.htMask;
+
+      // Globals:
+      //  0: gEpoch (i32)       4: gKernelOnly (i32)   7: gJitInsns (i64)
+      //  1: gLastSeq (i32)     5: gHotThresh (i32)    8: gInterpInsns (i64)
+      //  2: gLastKGen (i32)    6: gCanCompile (i32)   9: gEntries (i32)
+      //  3: gFallbackSlice     10: gMisses (i32)
+      const G_EPOCH = 0, G_SEQ = 1, G_KGEN = 2, G_SLICE = 3, G_KONLY = 4, G_HTHRESH = 5, G_CANCOMP = 6;
+      const G_JIT_INS = 7, G_INT_INS = 8, G_ENTRIES = 9, G_MISSES = 10;
+
+      // Function imports:
+      //  0: c_run(i32)->i32
+      //  1: js_on_flush()->void
+      //  2: js_on_hot_pc(i32,i32)->void
+      //  3: js_reval_arena(i32)->i32
+      const F_CRUN = 0, F_FLUSH = 1, F_HOT = 2, F_REVAL = 3;
+
+      // Locals of hub_run(budget):
+      const L_BUDGET = 0, L_REM = 1, L_LO = 2, L_HI = 3, L_PTR = 4, L_SLOT = 5;
+      const L_B0 = 6, L_RC = 7, L_SLICE = 8, L_MHPTR = 9, L_CNT = 10, L_EIDX = 11;
+
+      const c = [];
+      emitLocalGet(c, L_BUDGET);
+      emitLocalSet(c, L_REM);
+
+      c.push(W.BLOCK, W.VOID); // $done
+      c.push(W.LOOP, W.VOID);  // $main
+
+      // if (rem <= 0) return 0 (STATUS_OK / budget exhausted)
+      emitLocalGet(c, L_REM);
+      emitI32Const(c, 0);
+      c.push(W.I32_LE_S);
+      c.push(W.IF, W.VOID);
+      emitI32Const(c, 0);
+      c.push(W.RET);
+      c.push(W.END);
+
+      // Flush/sync check: (load(seq) != gSeq) || (load(kGen) != gKGen)
+      emitI32Const(c, pSeq); emitMemOp(c, W.I32_LOAD, 2, 0);
+      c.push(W.GLOBAL_GET); uleb(c, G_SEQ);
+      c.push(W.I32_NE);
+      emitI32Const(c, pKGen); emitMemOp(c, W.I32_LOAD, 2, 0);
+      c.push(W.GLOBAL_GET); uleb(c, G_KGEN);
+      c.push(W.I32_NE);
+      c.push(W.I32_OR);
+      c.push(W.IF, W.VOID);
+      c.push(W.CALL); uleb(c, F_FLUSH);
+      c.push(W.END);
+
+      // Read pcLo, pcHi
+      emitI32Const(c, pPcLo); emitMemOp(c, W.I32_LOAD, 2, 0); emitLocalSet(c, L_LO);
+      emitI32Const(c, pPcHi); emitMemOp(c, W.I32_LOAD, 2, 0); emitLocalSet(c, L_HI);
+
+      // ptr = htPtr + ((((lo >>> 1) ^ (lo >>> 15) ^ (hi * 2654435761)) & htMask) << 4)
+      emitLocalGet(c, L_LO); emitI32Const(c, 1); c.push(W.I32_SHR_U);
+      emitLocalGet(c, L_LO); emitI32Const(c, 15); c.push(W.I32_SHR_U);
+      c.push(W.I32_XOR);
+      emitLocalGet(c, L_HI); emitI32Const(c, 2654435761 | 0); c.push(W.I32_MUL);
+      c.push(W.I32_XOR);
+      emitI32Const(c, htMask); c.push(W.I32_AND);
+      emitI32Const(c, 4); c.push(W.I32_SHL);
+      emitI32Const(c, htPtr); c.push(W.I32_ADD);
+      emitLocalSet(c, L_PTR);
+
+      // Check kernelOnly: if (!gKOnly || priv != 0) try HT hit
+      c.push(W.GLOBAL_GET); uleb(c, G_KONLY);
+      c.push(W.I32_EQZ);
+      emitI32Const(c, pPriv); emitMemOp(c, W.I32_LOAD, 2, 0);
+      emitI32Const(c, 0); c.push(W.I32_NE);
+      c.push(W.I32_OR);
+      c.push(W.IF, W.VOID);
+        // Check tag: pc_lo == lo && pc_hi == hi && (slot = u16(ptr+8)) != 0
+        emitLocalGet(c, L_PTR); emitMemOp(c, W.I32_LOAD, 2, 0);
+        emitLocalGet(c, L_LO); c.push(W.I32_EQ);
+        emitLocalGet(c, L_PTR); emitMemOp(c, W.I32_LOAD, 2, 4);
+        emitLocalGet(c, L_HI); c.push(W.I32_EQ);
+        c.push(W.I32_AND);
+        emitLocalGet(c, L_PTR); emitMemOp(c, W.I32_LOAD16_U, 1, 8);
+        emitLocalTee(c, L_SLOT);
+        emitI32Const(c, 0); c.push(W.I32_NE);
+        c.push(W.I32_AND);
+        c.push(W.IF, W.VOID);
+          // Lazy epoch revalidation check!
+          emitLocalGet(c, L_PTR); emitMemOp(c, W.I32_LOAD, 2, 12);
+          c.push(W.GLOBAL_GET); uleb(c, G_EPOCH);
+          c.push(W.I32_NE);
+          c.push(W.IF, W.VOID);
+            emitLocalGet(c, L_SLOT);
+            c.push(W.CALL); uleb(c, F_REVAL);
+            c.push(W.I32_EQZ);
+            c.push(W.IF, W.VOID);
+              // Reval failed or TLB cold -> fall through to c_run below (mark slot=0 local)
+              emitI32Const(c, 0); emitLocalSet(c, L_SLOT);
+            c.push(W.END);
+          c.push(W.END);
+
+          emitLocalGet(c, L_SLOT);
+          c.push(W.IF, W.VOID);
+            // Read entryIdx = u16(ptr+10)
+            emitLocalGet(c, L_PTR); emitMemOp(c, W.I32_LOAD16_U, 1, 10);
+            emitLocalSet(c, L_EIDX);
+            // b0 = instret_lo
+            emitI32Const(c, pInsLo); emitMemOp(c, W.I32_LOAD, 2, 0); emitLocalSet(c, L_B0);
+            // rc = call_indirect(entryIdx, rem) [slot]
+            emitLocalGet(c, L_EIDX);
+            emitLocalGet(c, L_REM);
+            emitLocalGet(c, L_SLOT);
+            c.push(W.CALL_INDIRECT); uleb(c, 0); uleb(c, 0);
+            emitLocalSet(c, L_RC);
+            // executed = instret_lo - b0 -> reuse L_EIDX
+            emitI32Const(c, pInsLo); emitMemOp(c, W.I32_LOAD, 2, 0);
+            emitLocalGet(c, L_B0); c.push(W.I32_SUB);
+            emitLocalSet(c, L_EIDX);
+            // rem -= executed
+            emitLocalGet(c, L_REM); emitLocalGet(c, L_EIDX); c.push(W.I32_SUB); emitLocalSet(c, L_REM);
+            // stats: gJitInsns += executed; gEntries++
+            c.push(W.GLOBAL_GET); uleb(c, G_JIT_INS);
+            emitLocalGet(c, L_EIDX); c.push(W.I64_EXTEND_I32_U, W.I64_ADD);
+            c.push(W.GLOBAL_SET); uleb(c, G_JIT_INS);
+            c.push(W.GLOBAL_GET); uleb(c, G_ENTRIES);
+            emitI32Const(c, 1); c.push(W.I32_ADD);
+            c.push(W.GLOBAL_SET); uleb(c, G_ENTRIES);
+            // if (rc == 0) br $main (ZERO-JS cross-arena hop!)
+            emitLocalGet(c, L_RC);
+            c.push(W.I32_EQZ);
+            c.push(W.IF, W.VOID);
+              c.push(W.BR); uleb(c, 4); // if(rc==0), if(slot), if(hit), if(konly), loop($main)
+            c.push(W.END);
+            // if (rc == 2 || rem <= 0) return 0 (STATUS_OK / budget exhausted)
+            emitLocalGet(c, L_RC); emitI32Const(c, 2); c.push(W.I32_EQ);
+            emitLocalGet(c, L_REM); emitI32Const(c, 0); c.push(W.I32_LE_S);
+            c.push(W.I32_OR);
+            c.push(W.IF, W.VOID);
+              emitI32Const(c, 0); c.push(W.RET);
+            c.push(W.END);
+          c.push(W.END);
+        c.push(W.END);
+      c.push(W.END);
+
+      // Cold miss -> check rem <= 0 before calling c_run
+      emitLocalGet(c, L_REM); emitI32Const(c, 0); c.push(W.I32_LE_S);
+      c.push(W.IF, W.VOID);
+        emitI32Const(c, 0); c.push(W.RET);
+      c.push(W.END);
+
+      // Record hot miss if compiling & allowed
+      c.push(W.GLOBAL_GET); uleb(c, G_CANCOMP);
+      c.push(W.GLOBAL_GET); uleb(c, G_KONLY); c.push(W.I32_EQZ);
+      emitI32Const(c, pPriv); emitMemOp(c, W.I32_LOAD, 2, 0); emitI32Const(c, 0); c.push(W.I32_NE);
+      c.push(W.I32_OR);
+      c.push(W.I32_AND);
+      c.push(W.IF, W.VOID);
+        // mhPtr = missHitsPtr + (((lo >>> 1) ^ hi) & 4095) * 2
+        emitLocalGet(c, L_LO); emitI32Const(c, 1); c.push(W.I32_SHR_U);
+        emitLocalGet(c, L_HI); c.push(W.I32_XOR);
+        emitI32Const(c, 4095); c.push(W.I32_AND);
+        emitI32Const(c, 1); c.push(W.I32_SHL);
+        emitI32Const(c, mhPtr); c.push(W.I32_ADD);
+        emitLocalTee(c, L_MHPTR);
+        emitMemOp(c, W.I32_LOAD16_U, 1, 0);
+        emitI32Const(c, 1); c.push(W.I32_ADD);
+        emitLocalTee(c, L_CNT);
+        c.push(W.GLOBAL_GET); uleb(c, G_HTHRESH);
+        c.push(W.I32_GE_U);
+        c.push(W.IF, W.VOID);
+          emitLocalGet(c, L_MHPTR); emitI32Const(c, 0); emitMemOp(c, W.I32_STORE16, 1, 0);
+          emitLocalGet(c, L_LO);
+          emitLocalGet(c, L_HI);
+          c.push(W.CALL); uleb(c, F_HOT);
+        c.push(W.ELSE);
+          emitLocalGet(c, L_MHPTR); emitLocalGet(c, L_CNT); emitMemOp(c, W.I32_STORE16, 1, 0);
+        c.push(W.END);
+      c.push(W.END);
+
+      // slice = min(rem, gFallbackSlice)  (guaranteed >= 1!)
+      emitLocalGet(c, L_REM);
+      c.push(W.GLOBAL_GET); uleb(c, G_SLICE);
+      c.push(W.I32_LT_S);
+      c.push(W.IF, W.I32);
+        emitLocalGet(c, L_REM);
+      c.push(W.ELSE);
+        c.push(W.GLOBAL_GET); uleb(c, G_SLICE);
+      c.push(W.END);
+      emitLocalSet(c, L_SLICE);
+
+      // Direct Wasm->Wasm call to rv64emu.wasm::emu_run(slice)
+      emitI32Const(c, pInsLo); emitMemOp(c, W.I32_LOAD, 2, 0); emitLocalSet(c, L_B0);
+      emitLocalGet(c, L_SLICE);
+      c.push(W.CALL); uleb(c, F_CRUN);
+      emitLocalSet(c, L_RC);
+      emitI32Const(c, pInsLo); emitMemOp(c, W.I32_LOAD, 2, 0);
+      emitLocalGet(c, L_B0); c.push(W.I32_SUB);
+      emitLocalSet(c, L_EIDX);
+      emitLocalGet(c, L_REM); emitLocalGet(c, L_EIDX); c.push(W.I32_SUB); emitLocalSet(c, L_REM);
+      c.push(W.GLOBAL_GET); uleb(c, G_INT_INS);
+      emitLocalGet(c, L_EIDX); c.push(W.I64_EXTEND_I32_U, W.I64_ADD);
+      c.push(W.GLOBAL_SET); uleb(c, G_INT_INS);
+      c.push(W.GLOBAL_GET); uleb(c, G_MISSES);
+      emitI32Const(c, 1); c.push(W.I32_ADD);
+      c.push(W.GLOBAL_SET); uleb(c, G_MISSES);
+
+      // if (rc != 0) return rc (WFI/POWEROFF/FAULT)
+      emitLocalGet(c, L_RC);
+      c.push(W.IF, W.VOID);
+        emitLocalGet(c, L_RC); c.push(W.RET);
+      c.push(W.END);
+
+      // Continue main loop inside Wasm!
+      c.push(W.BR); uleb(c, 0);
+      c.push(W.END); // end $main
+      c.push(W.END); // end $done
+      emitI32Const(c, 0);
+      c.push(W.END); // end hub_run
+
+      // set_state(epoch, fallbackSlice, kernelOnly, hotThresh, canCompile)
+      const fSetState = [];
+      fSetState.push(0); // 0 locals
+      emitLocalGet(fSetState, 0); fSetState.push(W.GLOBAL_SET); uleb(fSetState, G_EPOCH);
+      emitLocalGet(fSetState, 1); fSetState.push(W.GLOBAL_SET); uleb(fSetState, G_SLICE);
+      emitLocalGet(fSetState, 2); fSetState.push(W.GLOBAL_SET); uleb(fSetState, G_KONLY);
+      emitLocalGet(fSetState, 3); fSetState.push(W.GLOBAL_SET); uleb(fSetState, G_HTHRESH);
+      emitLocalGet(fSetState, 4); fSetState.push(W.GLOBAL_SET); uleb(fSetState, G_CANCOMP);
+      fSetState.push(W.END);
+
+      // set_sync(epoch, lastSeq, lastKGen)
+      const fSetSync = [];
+      fSetSync.push(0);
+      emitLocalGet(fSetSync, 0); fSetSync.push(W.GLOBAL_SET); uleb(fSetSync, G_EPOCH);
+      emitLocalGet(fSetSync, 1); fSetSync.push(W.GLOBAL_SET); uleb(fSetSync, G_SEQ);
+      emitLocalGet(fSetSync, 2); fSetSync.push(W.GLOBAL_SET); uleb(fSetSync, G_KGEN);
+      fSetSync.push(W.END);
+
+      const localsDecl = [
+        [11, W.I32], // L_REM..L_EIDX
+      ];
+      const fHub = [];
+      uleb(fHub, localsDecl.length);
+      for (const [cnt, t] of localsDecl) { uleb(fHub, cnt); fHub.push(t); }
+      for (let i = 0; i < c.length; i++) fHub.push(c[i]);
+
+      const typeBody = [
+        7,
+        0x60, 2, W.I32, W.I32, 1, W.I32,                               // 0: arena(idx,rem)->rc
+        0x60, 1, W.I32, 1, W.I32,                                      // 1: hub_run / c_run
+        0x60, 0, 0,                                                    // 2: js_on_flush
+        0x60, 2, W.I32, W.I32, 0,                                      // 3: js_on_hot_pc
+        0x60, 1, W.I32, 1, W.I32,                                      // 4: js_reval_arena
+        0x60, 5, W.I32, W.I32, W.I32, W.I32, W.I32, 0,                 // 5: set_state
+        0x60, 3, W.I32, W.I32, W.I32, 0,                               // 6: set_sync
+      ];
+      const importBody = [
+        6,
+        ...strBytes("env"), ...strBytes("memory"), 0x02, 0x00, 0x01,
+        ...strBytes("env"), ...strBytes("table"), 0x01, 0x70, 0x00, ...(() => { const a = []; uleb(a, MAX_ARENAS + 2); return a; })(),
+        ...strBytes("env"), ...strBytes("c_run"), 0x00, 1,
+        ...strBytes("env"), ...strBytes("js_on_flush"), 0x00, 2,
+        ...strBytes("env"), ...strBytes("js_on_hot_pc"), 0x00, 3,
+        ...strBytes("env"), ...strBytes("js_reval_arena"), 0x00, 4,
+      ];
+      const funcSecBody = [3, 1, 5, 6];
+      const globalBody = [11];
+      for (let i = 0; i < 7; i++) globalBody.push(W.I32, 1, W.I32_CONST, 0, W.END);
+      globalBody.push(W.I64, 1, W.I64_CONST, 0, W.END);
+      globalBody.push(W.I64, 1, W.I64_CONST, 0, W.END);
+      globalBody.push(W.I32, 1, W.I32_CONST, 0, W.END);
+      globalBody.push(W.I32, 1, W.I32_CONST, 0, W.END);
+      const exportBody = [
+        7,
+        ...strBytes("hub_run"), 0x00, 4,
+        ...strBytes("set_state"), 0x00, 5,
+        ...strBytes("set_sync"), 0x00, 6,
+        ...strBytes("g_jit_insns"), 0x03, G_JIT_INS,
+        ...strBytes("g_interp_insns"), 0x03, G_INT_INS,
+        ...strBytes("g_entries"), 0x03, G_ENTRIES,
+        ...strBytes("g_misses"), 0x03, G_MISSES,
+      ];
+      const codeBody = [3];
+      for (const body of [fHub, fSetState, fSetSync]) {
+        uleb(codeBody, body.length);
+        for (let i = 0; i < body.length; i++) codeBody.push(body[i]);
+      }
+
+      const bytes = new Uint8Array([
+        0x00, 0x61, 0x73, 0x6d, 0x01, 0x00, 0x00, 0x00,
+        ...section(0x01, typeBody),
+        ...section(0x02, importBody),
+        ...section(0x03, funcSecBody),
+        ...section(0x06, globalBody),
+        ...section(0x07, exportBody),
+        ...section(0x0a, codeBody),
+      ]);
+
+      const mod = new WebAssembly.Module(bytes);
+      const inst = new WebAssembly.Instance(mod, {
+        env: {
+          memory: wasmExports.memory,
+          table: arenaTable,
+          c_run: wasmExports.emu_run,
+          js_on_flush: () => {
+            viewDV();
+            const seq = cachedU32[wSeq];
+            const kGen = cachedU32[wKGen];
+            if (seq !== lastFlushVaddrSeq) {
+              const delta = (seq - lastFlushVaddrSeq) >>> 0;
+              lastFlushVaddrSeq = seq;
+              if (delta === 1) {
+                const vpn = viewDV().getBigUint64(abi.cpuPtr + abi.offLastFlushVpn, true);
+                for (let i = arenas.length - 1; i >= 0; i--) {
+                  if (arenas[i].vpns.has(vpn)) dropArena(arenas[i]);
+                }
+                for (const pc of uncompilable) {
+                  if ((pc >> 12n) === vpn) uncompilable.delete(pc);
+                }
+              } else {
+                curEpoch = ((curEpoch + 1) >>> 0) || 1;
+                for (let i = 0; i < arenas.length; i++) {
+                  arenas[i].needPaddrReval = true;
+                  arenas[i].needCodeReval = true;
+                }
+                uncompilable.clear();
+                stats.flushes++;
+              }
+            }
+            if (kGen !== lastKGen) {
+              if (lastKGen !== 0) {
+                curEpoch = ((curEpoch + 1) >>> 0) || 1;
+                for (let i = 0; i < arenas.length; i++) arenas[i].needPaddrReval = true;
+                stats.flushes++;
+              }
+              lastKGen = kGen;
+            }
+            hubInst.exports.set_sync(curEpoch, lastFlushVaddrSeq, lastKGen);
+          },
+          js_on_hot_pc: (lo, hi) => {
+            if (disabled || arenas.length >= MAX_ARENAS) { syncHubState(); return; }
+            const pc = (BigInt(lo >>> 0) | (BigInt(hi >>> 0) << 32n));
+            if (pcToArena.has(pc) || uncompilable.has(pc) || pendingSet.has(pc)) return;
+            pendingSet.add(pc);
+            pendingSeeds.push(pc);
+            maybeCompilePending();
+          },
+          js_reval_arena: (slot) => {
+            const arena = arenaBySlot[slot];
+            if (!arena) return 0;
+            return revalidateArena(arena) ? 1 : 0;
+          },
+        },
+      });
+      return inst;
+    }
+
+    if (hasHubAbi) {
+      viewDV();
+      // Zero BSS arena hash table & miss counters on create
+      new Uint8Array(wasmExports.memory.buffer, abi.htPtr, (abi.htMask + 1) * 16).fill(0);
+      new Uint8Array(wasmExports.memory.buffer, abi.missHitsPtr, 4096 * 2).fill(0);
+      lastKGen = cachedU32[wKGen];
+      lastFlushVaddrSeq = cachedU32[wSeq];
+      hubInst = buildHub();
+      syncHubState();
+    }
+
+    function hubRun(budget) {
+      if (!hubInst || disabled) return wasmExports.emu_run(budget);
+      return hubInst.exports.hub_run(budget | 0);
+    }
+
     function flush() {
       arenas.length = 0;
       pcToArena.clear();
@@ -1360,25 +1823,45 @@
       hotCounts.clear();
       pendingSeeds.length = 0;
       pendingSet.clear();
+      freeSlots.length = 0;
+      for (let s = MAX_ARENAS; s >= 1; s--) freeSlots.push(s);
+      arenaBySlot.fill(null);
+      curEpoch = ((curEpoch + 1) >>> 0) || 1;
+      if (hasHubAbi) {
+        viewDV();
+        new Uint8Array(wasmExports.memory.buffer, abi.htPtr, (abi.htMask + 1) * 16).fill(0);
+        new Uint8Array(wasmExports.memory.buffer, abi.missHitsPtr, 4096 * 2).fill(0);
+      }
       const dv = viewDV();
       lastKGen = dv.getUint32(abi.cpuPtr + abi.offJitKGen, true);
       lastFlushVaddrSeq = dv.getUint32(abi.cpuPtr + abi.offFlushVaddrSeq, true);
+      syncHubState();
     }
 
     function getStats() {
-      const total = stats.jitInsns + stats.interpInsns;
-      const coveragePct = total > 0 ? +(stats.jitInsns * 100 / total).toFixed(1) : 0;
+      const jitIns = hubInst ? Number(hubInst.exports.g_jit_insns.value) : stats.jitInsns;
+      const intIns = hubInst ? Number(hubInst.exports.g_interp_insns.value) : stats.interpInsns;
+      const entries = hubInst ? (hubInst.exports.g_entries.value >>> 0) : stats.arenaEntries;
+      const misses = hubInst ? (hubInst.exports.g_misses.value >>> 0) : stats.misses;
+      const total = jitIns + intIns;
+      const coveragePct = total > 0 ? +(jitIns * 100 / total).toFixed(1) : 0;
       return {
         ...stats,
+        jitInsns: jitIns,
+        interpInsns: intIns,
+        arenaEntries: entries,
+        misses,
         activeArenas: arenas.length,
         activeBlocks: pcToArena.size,
         coveragePct,
         disabled,
+        hubActive: Boolean(hubInst),
       };
     }
 
     return {
       run,
+      hubRun,
       recordMiss,
       compileArena,
       flushPending,

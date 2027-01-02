@@ -1,7 +1,7 @@
 /* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64GC + Sv39 + 2x virtio-blk + virtio-net). */
 
 if (typeof importScripts === "function") {
-  importScripts("net.js?v=10", "extfs.js?v=1", "jit.js?v=2");
+  importScripts("net.js?v=10", "extfs.js?v=1", "jit_arena.js?v=1");
 }
 
 const RV32_RAM_BASE = 0x80000000;
@@ -1016,17 +1016,23 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=23");
+      const resp = await fetch("rv64emu.wasm?v=24");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {
         env: { host_blk_read: hostBlkRead, host_blk_write: hostBlkWrite, host_net_tx: hostNetTx },
       });
       wasm64 = instance.exports;
-      if (typeof rvemuJit !== "undefined" && wasm64.emu_jit_abi_ptr) {
-        jit64 = rvemuJit.createJit(wasm64);
+      if (typeof rvemuJitArena !== "undefined" && wasm64.emu_jit_abi_ptr) {
+        jit64 = rvemuJitArena.createArenaJit(wasm64, {
+          arenaSize: 256,
+          maxArenas: 48,
+          hotThreshold: 16,
+          batchSeeds: 32,
+          fallbackSlice: 256,
+        });
       }
-      if (wasm64.emu_jit_set_enabled) wasm64.emu_jit_set_enabled(jitEnabled ? 1 : 0);
+      if (wasm64.emu_jit_set_enabled) wasm64.emu_jit_set_enabled(0); // Stage 4B uses zero SW_BACK_EDGE probe tax
     }
     return wasm64;
   }
@@ -1068,7 +1074,7 @@ function loadAndReset() {
     throw new Error(`Failed to allocate ${savedRamMb} MiB guest RAM in Wasm`);
   }
   if (arch === "rv64" && wasm.emu_jit_set_enabled) {
-    wasm.emu_jit_set_enabled(jitEnabled ? 1 : 0);
+    wasm.emu_jit_set_enabled(0); // Stage 4B $hub keeps C interpreter probe-free
   }
   const ramPtr = wasm.emu_ram_ptr();
   const mem = new Uint8Array(wasm.memory.buffer, ramPtr, ramSize);
@@ -1219,17 +1225,8 @@ function tick() {
   for (let i = 0; i < 16; i++) {
     flushNetRx();
     flushInputEvents();
-    if (arch === "rv64" && jitEnabled && jit64) {
-      const jr = jit64.runChain(200000);
-      if (jr === 2) {
-        status = STATUS_OK;
-      } else {
-        status = wasm.emu_run(200000);
-        if (status === STATUS_JIT_REQ) {
-          jit64.handleJitReq(200000);
-          status = STATUS_OK;
-        }
-      }
+    if (arch === "rv64" && jitEnabled && jit64 && jit64.hubRun) {
+      status = jit64.hubRun(200000);
     } else {
       status = wasm.emu_run(200000);
     }
@@ -1440,7 +1437,7 @@ self.onmessage = async (ev) => {
     } else if (msg.type === "set_jit") {
       jitEnabled = Boolean(msg.enabled);
       if (wasm64 && wasm64.emu_jit_set_enabled) {
-        wasm64.emu_jit_set_enabled(jitEnabled ? 1 : 0);
+        wasm64.emu_jit_set_enabled(0); // Stage 4B $hub keeps C probe-free
       }
       if (!jitEnabled && jit64) jit64.flush();
     } else if (msg.type === "fb_active") {
