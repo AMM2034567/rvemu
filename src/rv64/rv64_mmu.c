@@ -37,6 +37,34 @@ void rv64_tlb_flush_all(rv64_state_t *cpu) {
     cpu->tlb_gen++;
     cpu->icache_gen++;
     cpu->u_icache_gen++;
+    cpu->jit_k_gen++;
+    if (cpu->jit_k_gen == 0u) cpu->jit_k_gen = 1u;
+    cpu->last_ipage_gen = 0;
+    if (RV64_UNLIKELY(cpu->tlb_gen == 0u)) {
+        cpu->tlb_gen = 1u;
+        for (uint32_t i = 0; i < RV64_TLB_SIZE; ++i) {
+            cpu->i_tlb[i].gen = 0;
+            cpu->r_tlb[i].gen = 0;
+            cpu->w_tlb[i].gen = 0;
+        }
+    }
+    if (RV64_UNLIKELY(cpu->icache_gen == 0u || cpu->u_icache_gen == 0u)) {
+        cpu->icache_gen = 1u;
+        cpu->u_icache_gen = 1u;
+        if (cpu->dcache) {
+            for (uint32_t i = 0; i < RV64_DCACHE_SIZE; ++i) cpu->dcache[i].gen = 0;
+        }
+    }
+}
+
+/* Flush TLBs and dcache for ASID-specific SFENCE.VMA while keeping global kernel JIT blocks */
+void rv64_tlb_flush_asid(rv64_state_t *cpu) {
+#ifdef RV64_PROFILE
+    cpu->prof.tlb_flush_all++;
+#endif
+    cpu->tlb_gen++;
+    cpu->icache_gen++;
+    cpu->u_icache_gen++;
     cpu->last_ipage_gen = 0;
     if (RV64_UNLIKELY(cpu->tlb_gen == 0u)) {
         cpu->tlb_gen = 1u;
@@ -93,6 +121,8 @@ void rv64_tlb_flush_vaddr(rv64_state_t *cpu, uint64_t vaddr) {
 #endif
         cpu->i_tlb[idx].gen = 0;
         cpu->last_ipage_gen = 0;
+        cpu->jit_flush_vaddr_seq++;
+        cpu->jit_last_flush_vpn = vpn;
         if (cpu->dcache) {
             uint64_t base = vpn << PAGE_SHIFT;
             uint32_t start = (uint32_t)((base >> 1u) & RV64_DCACHE_MASK);

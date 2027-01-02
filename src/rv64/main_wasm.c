@@ -282,7 +282,7 @@ WASM_EXPORT("emu_get_fault_tval")
 uint32_t emu_get_fault_tval(void) { return (uint32_t)(g_cpu.fault_tval & 0xFFFFFFFFull); }
 
 /* --- Self-describing ABI table for pure-JS Wasm JIT (web/jit.js) --- */
-static uint32_t g_jit_abi[26];
+static uint32_t g_jit_abi[32];
 
 WASM_EXPORT("emu_jit_abi_ptr")
 uint32_t emu_jit_abi_ptr(void) {
@@ -312,6 +312,12 @@ uint32_t emu_jit_abi_ptr(void) {
     g_jit_abi[23] = (uint32_t)RV64_TLB_MASK;
     g_jit_abi[24] = (uint32_t)offsetof(rv64_state_t, jit_hot_pc);
     g_jit_abi[25] = (uint32_t)offsetof(rv64_state_t, status);
+    g_jit_abi[26] = (uint32_t)offsetof(rv64_state_t, jit_k_gen);
+    g_jit_abi[27] = (uint32_t)offsetof(rv64_state_t, jit_flush_vaddr_seq);
+    g_jit_abi[28] = (uint32_t)offsetof(rv64_state_t, jit_last_flush_vpn);
+    g_jit_abi[29] = (uint32_t)offsetof(rv64_state_t, jit_tab_pc);
+    g_jit_abi[30] = (uint32_t)offsetof(rv64_state_t, jit_tab_state);
+    g_jit_abi[31] = (uint32_t)RV64_JIT_TAB_MASK;
     return (uint32_t)(uintptr_t)g_jit_abi;
 }
 
@@ -320,6 +326,7 @@ void emu_jit_set_enabled(int enabled) {
     g_cpu.jit_enabled = (enabled != 0);
     if (!enabled) {
         rv64_memzero(g_cpu.jit_hot_hits, sizeof(g_cpu.jit_hot_hits));
+        rv64_memzero(g_cpu.jit_tab_state, sizeof(g_cpu.jit_tab_state));
     }
 }
 

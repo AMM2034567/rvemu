@@ -1,13 +1,16 @@
-/* Pure-JS zero-dependency RV64IM(C) -> WebAssembly dynamic binary translator (Phase 3A).
- * Compiles hot basic blocks & tight self-loops into standalone Wasm modules sharing
- * rv64emu.wasm's WebAssembly.Memory, with exact C-interpreter fallback on slow/miss/fault paths. */
+/* Pure-JS zero-dependency RV64IM(C) -> WebAssembly dynamic binary translator (Phase 3B).
+ * Compiles hot basic blocks, tight self-loops, and trace+side-exit loops into standalone
+ * Wasm modules sharing rv64emu.wasm's WebAssembly.Memory, with exact C-interpreter fallback. */
 (function (root) {
   "use strict";
 
   const MAX_BLOCK_INSNS = 64;
   const MAX_BLOCKS = 512;
   const MAX_BLACKLIST = 4096;
+  const MAX_SIDE_EXITS = 4;
   const MIN_BLOCK_INSNS = 2;
+  const PROFIT_CHECK_RUNS = 64;
+  const MIN_AVG_INSNS = 160;
 
   /* --- Minimal Wasm binary emitter --- */
   function uleb(out, v) {
@@ -278,7 +281,7 @@
   function createJit(wasmExports) {
     if (!wasmExports || !wasmExports.emu_jit_abi_ptr) return null;
     const abiPtr = wasmExports.emu_jit_abi_ptr();
-    const u32 = new Uint32Array(wasmExports.memory.buffer, abiPtr, 26);
+    const u32 = new Uint32Array(wasmExports.memory.buffer, abiPtr, 32);
     const abi = {
       cpuPtr: u32[0],
       offRegs: u32[1],
@@ -306,25 +309,173 @@
       tlbMask: u32[23],
       offHotPc: u32[24],
       offStatus: u32[25],
+      offJitKGen: u32[26],
+      offFlushVaddrSeq: u32[27],
+      offLastFlushVpn: u32[28],
+      offJitTabPc: u32[29],
+      offJitTabState: u32[30],
+      jitTabMask: u32[31],
     };
 
     const blocks = new Map();
-    const blacklist = new Set();
+    const blacklist = new Map(); // pcBig -> { priv, gen }
     let disabled = false;
-    let lastFlushCheckGen = 0;
-    let stats = { compiled: 0, rejected: 0, runs: 0, exitsOk: 0, exitsMiss: 0, exitsBudget: 0 };
+    let lastKGen = 0;
+    let lastUGen = 0;
+    let lastFlushVaddrSeq = 0;
+    let cachedBuf = null;
+    let cachedDv = null;
+    let cachedU8 = null;
+    let stats = {
+      compiled: 0,
+      rejected: 0,
+      demoted: 0,
+      revalidated: 0,
+      runs: 0,
+      exitsOk: 0,
+      exitsMiss: 0,
+      exitsBudget: 0,
+      instantReentries: 0,
+      sideExitBlocks: 0,
+      kGenFlushes: 0,
+    };
 
-    function viewDV() { return new DataView(wasmExports.memory.buffer); }
+    function viewDV() {
+      const buf = wasmExports.memory.buffer;
+      if (buf !== cachedBuf) {
+        cachedBuf = buf;
+        cachedDv = new DataView(buf);
+        cachedU8 = new Uint8Array(buf);
+      }
+      return cachedDv;
+    }
+    function viewU8() {
+      if (wasmExports.memory.buffer !== cachedBuf) viewDV();
+      return cachedU8;
+    }
     function curPriv() { return viewDV().getUint32(abi.cpuPtr + abi.offPriv, true); }
     function curIgen(priv) {
       const dv = viewDV();
-      return dv.getUint32(abi.cpuPtr + (priv === 0 ? abi.offUIcacheGen : abi.offIcacheGen), true);
+      return dv.getUint32(abi.cpuPtr + (priv === 0 ? abi.offUIcacheGen : abi.offJitKGen), true);
     }
     function readCpuPc() {
       return viewDV().getBigUint64(abi.cpuPtr + abi.offPc, true);
     }
     function readHotPc() {
       return viewDV().getBigUint64(abi.cpuPtr + abi.offHotPc, true);
+    }
+
+    function setJitTab(pcBig, state) {
+      const h = Number((pcBig >> 1n) & BigInt(abi.jitTabMask));
+      const dv = viewDV();
+      dv.setBigUint64(abi.cpuPtr + abi.offJitTabPc + h * 8, pcBig, true);
+      dv.setUint8(abi.cpuPtr + abi.offJitTabState + h, state);
+    }
+
+    function clearJitTabIfMatch(pcBig) {
+      const h = Number((pcBig >> 1n) & BigInt(abi.jitTabMask));
+      const dv = viewDV();
+      if (dv.getBigUint64(abi.cpuPtr + abi.offJitTabPc + h * 8, true) === pcBig) {
+        dv.setUint8(abi.cpuPtr + abi.offJitTabState + h, 0);
+      }
+    }
+
+    function clearAllJitTab() {
+      const u8 = viewU8();
+      u8.fill(0, abi.cpuPtr + abi.offJitTabState, abi.cpuPtr + abi.offJitTabState + abi.jitTabMask + 1);
+    }
+
+    function fetchHostPtrAndPaddr(pcBig) {
+      const dv = viewDV();
+      const iPerm = dv.getUint32(abi.cpuPtr + abi.offITlbPerm, true);
+      if (iPerm === 0) return null;
+      const tGen = dv.getUint32(abi.cpuPtr + abi.offTlbGen, true);
+      const vpn = pcBig >> 12n;
+      const idx = Number(vpn & BigInt(abi.tlbMask));
+      const ent = abi.cpuPtr + abi.offITlb + idx * abi.szTlbEnt;
+      if (dv.getUint32(ent + abi.offEntGen, true) !== tGen) return null;
+      if (dv.getBigUint64(ent + abi.offEntVpn, true) !== vpn) return null;
+      if ((dv.getUint32(ent + abi.offEntPerm, true) & iPerm) === 0) return null;
+      return {
+        hostPtr: dv.getUint32(ent + abi.offEntHostPtr, true),
+        paddr: dv.getBigUint64(ent + abi.offEntPaddr, true),
+      };
+    }
+
+    function syncInvalidations() {
+      const dv = viewDV();
+      const seq = dv.getUint32(abi.cpuPtr + abi.offFlushVaddrSeq, true);
+      if (seq !== lastFlushVaddrSeq) {
+        const delta = (seq - lastFlushVaddrSeq) >>> 0;
+        lastFlushVaddrSeq = seq;
+        if (delta === 1) {
+          const vpn = dv.getBigUint64(abi.cpuPtr + abi.offLastFlushVpn, true);
+          for (const [k, b] of blocks) {
+            if (b.vpns.has(vpn)) {
+              clearJitTabIfMatch(k);
+              blocks.delete(k);
+            }
+          }
+          for (const [k] of blacklist) {
+            if ((k >> 12n) === vpn) {
+              clearJitTabIfMatch(k);
+              blacklist.delete(k);
+            }
+          }
+        } else {
+          // FENCE.I (seq += 2) or multi-flush: keep compiled Wasm modules and S-mode blacklist,
+          // mark every block for byte-exact rawBytes + paddr verification before next run!
+          let marked = false;
+          for (const [, b] of blocks) {
+            b.needReval = true;
+            marked = true;
+          }
+          // Only drop U-mode blacklist entries (S-mode kernel .text loops stay filtered)
+          for (const [k, info] of blacklist) {
+            if (info.priv === 0) {
+              clearJitTabIfMatch(k);
+              blacklist.delete(k);
+            }
+          }
+          if (marked) stats.kGenFlushes++;
+        }
+      }
+
+      const kGen = dv.getUint32(abi.cpuPtr + abi.offJitKGen, true);
+      if (kGen !== lastKGen) {
+        if (lastKGen !== 0) {
+          // On kernel SFENCE.VMA/kGen bump, mark S-mode blocks for lazy paddr revalidation
+          // instead of discarding & recompiling unchanged linear .text loops!
+          let marked = false;
+          for (const [, b] of blocks) {
+            if (b.priv !== 0) {
+              b.needReval = true;
+              marked = true;
+            }
+          }
+          if (marked) stats.kGenFlushes++;
+        }
+        lastKGen = kGen;
+      }
+
+      const uGen = dv.getUint32(abi.cpuPtr + abi.offUIcacheGen, true);
+      if (uGen !== lastUGen) {
+        if (lastUGen !== 0) {
+          for (const [k, b] of blocks) {
+            if (b.priv === 0) {
+              clearJitTabIfMatch(k);
+              blocks.delete(k);
+            }
+          }
+          for (const [k, info] of blacklist) {
+            if (info.priv === 0) {
+              clearJitTabIfMatch(k);
+              blacklist.delete(k);
+            }
+          }
+        }
+        lastUGen = uGen;
+      }
     }
 
     function fetchHostPtr(pcBig) {
@@ -343,37 +494,48 @@
 
     function compileBlock(entryPc) {
       if (disabled) return null;
-      if (blacklist.has(entryPc)) return null;
+      syncInvalidations();
       if ((entryPc & 1n) !== 0n) return null;
 
       const priv = curPriv();
       const igen = curIgen(priv);
-      const dv = viewDV();
-      const u8 = new Uint8Array(wasmExports.memory.buffer);
+      const bl = blacklist.get(entryPc);
+      if (bl) {
+        if (bl.priv === priv && bl.gen === igen) {
+          setJitTab(entryPc, 2);
+          return null;
+        }
+        blacklist.delete(entryPc);
+      }
 
+      const dv = viewDV();
       const insns = [];
       let pc = entryPc;
       let hasSelfLoop = false;
       let hasStore = false;
       let hasMem = false;
-      const vpns = new Set();
+      let sideExits = 0;
+      const vpns = new Map(); // vpn -> paddr
+      const rawSlices = []; // [{ pc, len, bytes }] for byte-exact FENCE.I coherence
 
       for (let i = 0; i < MAX_BLOCK_INSNS; i++) {
         const off = Number(pc & 0xfffn);
         if (off > 4092) break; // stop before page boundary
-        const hostPage = fetchHostPtr(pc);
-        if (hostPage === 0) break;
-        vpns.add(pc >> 12n);
+        const t = fetchHostPtrAndPaddr(pc);
+        if (!t || t.hostPtr === 0) break;
+        const hostPage = t.hostPtr;
+        vpns.set(pc >> 12n, t.paddr);
 
         const lo = dv.getUint16(hostPage + off, true);
         let rawInsn = 0;
         let len = 0;
+        let hi = 0;
         if ((lo & 3) !== 3) {
           rawInsn = decompress16(lo);
           if (rawInsn === 0) break;
           len = 2;
         } else {
-          const hi = dv.getUint16(hostPage + off + 2, true);
+          hi = dv.getUint16(hostPage + off + 2, true);
           rawInsn = (lo | (hi << 16)) >>> 0;
           len = 4;
         }
@@ -381,6 +543,7 @@
         const dec = decodeInsn(rawInsn, pc);
         if (!dec) break;
 
+        rawSlices.push(len === 2 ? lo : rawInsn);
         dec.pc = pc;
         dec.len = len;
         dec.nextPc = BigInt.asUintN(64, pc + BigInt(len));
@@ -398,21 +561,31 @@
             dec.op === "BGE" || dec.op === "BLTU" || dec.op === "BGEU") {
           if (dec.target === entryPc) {
             hasSelfLoop = true;
-            // For a branch-to-self, stop here and let fall-through exit cleanly
             break;
           }
-          // Continue through short non-taken branch? Only if not huge; for Phase 3A stop on branch unless self-loop
+          // Phase 3B Trace + Side-Exits: allow up to MAX_SIDE_EXITS branches exiting to C
+          if (sideExits < MAX_SIDE_EXITS) {
+            dec.isSideExit = true;
+            sideExits++;
+            pc = dec.nextPc;
+            continue;
+          }
           break;
         }
 
         pc = dec.nextPc;
-        // Stop on NOP only if block gets full; otherwise keep going
-        void u8;
       }
 
       if (insns.length < MIN_BLOCK_INSNS || !hasSelfLoop) {
-        if (blacklist.size >= MAX_BLACKLIST) blacklist.clear();
-        blacklist.add(entryPc);
+        if (blacklist.size >= MAX_BLACKLIST) {
+          blacklist.clear();
+          clearAllJitTab();
+          for (const [k, b] of blocks) {
+            if (b.priv === priv && b.gen === igen) setJitTab(k, 1);
+          }
+        }
+        blacklist.set(entryPc, { priv, gen: igen });
+        setJitTab(entryPc, 2);
         stats.rejected++;
         return null;
       }
@@ -767,6 +940,9 @@
               emitExit(0, d.target, i + 1, 1);
             }
             code.push(W.END);
+            if (d.isSideExit) {
+              break; // fall-through continues inside the trace loop!
+            }
             emitExit(0, d.nextPc, i + 1, 0);
             exited = true;
             break;
@@ -839,57 +1015,129 @@
         ...section(0x0a, codeBody),
       ]);
 
+      const rawSig = insns.map((d, idx) => ({ pc: d.pc, len: d.len, word: rawSlices[idx] }));
       try {
         const mod = new WebAssembly.Module(bytes);
         const inst = new WebAssembly.Instance(mod, { env: { memory: wasmExports.memory } });
-        const entry = { fn: inst.exports.run, priv, gen: igen, pc: entryPc, len: insns.length, selfLoop: hasSelfLoop, vpns };
+        const entry = {
+          fn: inst.exports.run,
+          priv,
+          gen: igen,
+          pc: entryPc,
+          len: insns.length,
+          selfLoop: hasSelfLoop,
+          sideExits,
+          vpns,
+          rawSig,
+          needReval: false,
+          runs: 0,
+          insns: 0,
+        };
         if (blocks.size >= MAX_BLOCKS) {
           // Prune stale generation entries before evicting oldest active block
           for (const [k, v] of blocks) {
-            if (v.priv !== priv || v.gen !== igen) blocks.delete(k);
+            if (v.priv !== priv || v.gen !== igen) {
+              clearJitTabIfMatch(k);
+              blocks.delete(k);
+            }
           }
           if (blocks.size >= MAX_BLOCKS) {
             const oldest = blocks.keys().next().value;
+            clearJitTabIfMatch(oldest);
             blocks.delete(oldest);
           }
         }
         blocks.set(entryPc, entry);
+        setJitTab(entryPc, 1);
         stats.compiled++;
+        if (sideExits > 0) stats.sideExitBlocks++;
         return entry;
       } catch (e) {
         if (e instanceof EvalError || (e && e.name === "CompileError")) {
           disabled = true;
         }
+        blacklist.set(entryPc, { priv, gen: igen });
+        setJitTab(entryPc, 2);
         stats.rejected++;
         return null;
       }
     }
 
     function lookupBlock(pc) {
+      syncInvalidations();
       const b = blocks.get(pc);
       if (!b) return null;
       const priv = curPriv();
       const igen = curIgen(priv);
-      if (b.priv !== priv || b.gen !== igen) {
+      if (b.priv !== priv) {
+        clearJitTabIfMatch(pc);
         blocks.delete(pc);
         blacklist.delete(pc);
         return null;
+      }
+      if (b.priv === 0 && b.gen !== igen) {
+        clearJitTabIfMatch(pc);
+        blocks.delete(pc);
+        blacklist.delete(pc);
+        return null;
+      }
+      if (b.needReval) {
+        // Revalidate every page's physical address AND every instruction word (FENCE.I safe).
+        // If i_tlb entry was just flushed and isn't refilled yet, fall back to C without deleting.
+        const pagePtrs = new Map();
+        for (const [vpn, expectedPaddr] of b.vpns) {
+          const t = fetchHostPtrAndPaddr(vpn << 12n);
+          if (!t) return null;
+          if (t.paddr !== expectedPaddr) {
+            clearJitTabIfMatch(pc);
+            blocks.delete(pc);
+            return null;
+          }
+          pagePtrs.set(vpn, t.hostPtr);
+        }
+        const dv = viewDV();
+        for (let i = 0; i < b.rawSig.length; i++) {
+          const s = b.rawSig[i];
+          const hp = pagePtrs.get(s.pc >> 12n);
+          const off = Number(s.pc & 0xfffn);
+          const cur = s.len === 2 ? dv.getUint16(hp + off, true) : dv.getUint32(hp + off, true);
+          if (cur !== s.word) {
+            clearJitTabIfMatch(pc);
+            blocks.delete(pc);
+            return null;
+          }
+        }
+        b.needReval = false;
+        b.gen = igen;
+        stats.revalidated++;
       }
       return b;
     }
 
     function runChain(budget) {
+      syncInvalidations();
       let rem = budget | 0;
       let chained = 0;
       while (rem > 0 && chained < 32) {
         const pc = readCpuPc();
         const b = lookupBlock(pc);
         if (!b) return 1; // miss -> let C run
-        const before = viewDV().getBigUint64(abi.cpuPtr + abi.offInstret, true);
+        const dv = viewDV();
+        const before = dv.getBigUint64(abi.cpuPtr + abi.offInstret, true);
         const rc = b.fn(rem);
         const after = viewDV().getBigUint64(abi.cpuPtr + abi.offInstret, true);
+        const executed = Number(after - before);
         stats.runs++;
-        rem -= Number(after - before);
+        b.runs++;
+        b.insns += executed;
+        rem -= executed;
+        // Adaptive profitability gate: demote ultra-short loops (< 96 insns/call after 16 calls)
+        if (b.runs === PROFIT_CHECK_RUNS && b.insns < PROFIT_CHECK_RUNS * MIN_AVG_INSNS) {
+          blocks.delete(b.pc);
+          blacklist.set(b.pc, { priv: b.priv, gen: b.gen });
+          setJitTab(b.pc, 2);
+          stats.demoted++;
+        }
         if (rc === 0) {
           stats.exitsOk++;
           chained++;
@@ -908,15 +1156,9 @@
     function handleJitReq(budget) {
       const hotPc = readHotPc();
       if (wasmExports.emu_jit_clear_status) wasmExports.emu_jit_clear_status();
-      if (!lookupBlock(hotPc)) {
-        const priv = curPriv();
-        const igen = curIgen(priv);
-        if (blocks.size > 0 && lastFlushCheckGen !== (priv === 0 ? igen : -igen)) {
-          lastFlushCheckGen = (priv === 0 ? igen : -igen);
-          for (const [k, v] of blocks) {
-            if (v.priv === priv && v.gen !== igen) blocks.delete(k);
-          }
-        }
+      if (lookupBlock(hotPc)) {
+        stats.instantReentries++;
+      } else {
         compileBlock(hotPc);
       }
       // Run immediately if current PC is compiled
@@ -929,13 +1171,18 @@
     function flush() {
       blocks.clear();
       blacklist.clear();
+      clearAllJitTab();
+      const dv = viewDV();
+      lastKGen = dv.getUint32(abi.cpuPtr + abi.offJitKGen, true);
+      lastUGen = dv.getUint32(abi.cpuPtr + abi.offUIcacheGen, true);
+      lastFlushVaddrSeq = dv.getUint32(abi.cpuPtr + abi.offFlushVaddrSeq, true);
     }
 
     function getStats() {
       return { ...stats, activeBlocks: blocks.size, blacklisted: blacklist.size, disabled };
     }
 
-    return { compileBlock, lookupBlock, runChain, handleJitReq, flush, getStats, abi, readCpuPc, readHotPc };
+    return { compileBlock, lookupBlock, runChain, handleJitReq, flush, getStats, abi, readCpuPc, readHotPc, syncInvalidations };
   }
 
   root.rvemuJit = { createJit };

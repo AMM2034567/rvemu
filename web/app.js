@@ -771,7 +771,7 @@ function scheduleRender() {
 }
 
 /* --- Emulator worker integration --- */
-const worker = new Worker("worker.js?v=24");
+const worker = new Worker("worker.js?v=25");
 let jitEnabled = false;
 try {
   jitEnabled = localStorage.getItem("rvemu-jit") === "1";
@@ -781,7 +781,7 @@ function updateJitBtn(jitStats) {
   btnJitToggle.classList.toggle("net-on", jitEnabled);
   btnJitToggle.textContent = jitEnabled ? "JIT ON" : "JIT OFF";
   if (jitStats && jitEnabled) {
-    btnJitToggle.title = `Wasm JIT ON · ${jitStats.activeBlocks} blocks (${jitStats.compiled} compiled, ${jitStats.runs} runs, ${jitStats.exitsMiss} bails${jitStats.disabled ? ", DISABLED" : ""})`;
+    btnJitToggle.title = `Wasm JIT ON · ${jitStats.activeBlocks} blocks (${jitStats.compiled} compiled, ${jitStats.sideExitBlocks || 0} side-exit, ${jitStats.demoted || 0} demoted, ${jitStats.runs} runs, ${jitStats.exitsMiss} bails${jitStats.disabled ? ", DISABLED" : ""})`;
   } else {
     btnJitToggle.title = "Experimental pure-JS Wasm JIT (RV64I+C+MUL/MULW)";
   }
@@ -913,7 +913,7 @@ function setArch(nextArch) {
   archRv64Btn.classList.toggle("active", is64);
   archBadge.textContent = is64 ? "RV64GC" : "RV32IMA";
   archSub.textContent = is64
-    ? "69.1 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
+    ? "70.9 KB C→Wasm · dcache + blk + net + fb + gpu + input + rtc"
     : "8.7 KB C→Wasm RISC-V Emulator";
   lblDisk.classList.toggle("hidden", !is64);
   if (btnJitToggle) btnJitToggle.classList.toggle("hidden", !is64);

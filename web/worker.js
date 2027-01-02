@@ -1,7 +1,7 @@
 /* Web Worker hosting either rv32emu.wasm (RV32IMA) or rv64emu.wasm (RV64GC + Sv39 + 2x virtio-blk + virtio-net). */
 
 if (typeof importScripts === "function") {
-  importScripts("net.js?v=10", "extfs.js?v=1", "jit.js?v=1");
+  importScripts("net.js?v=10", "extfs.js?v=1", "jit.js?v=2");
 }
 
 const RV32_RAM_BASE = 0x80000000;
@@ -1016,7 +1016,7 @@ function maybeSendFbFrame(force = false) {
 async function ensureWasm(targetArch) {
   if (targetArch === "rv64") {
     if (!wasm64) {
-      const resp = await fetch("rv64emu.wasm?v=22");
+      const resp = await fetch("rv64emu.wasm?v=23");
       if (!resp.ok) throw new Error(`Failed to fetch rv64emu.wasm: HTTP ${resp.status}`);
       const bytes = await resp.arrayBuffer();
       const { instance } = await WebAssembly.instantiate(bytes, {

@@ -93,7 +93,7 @@ async function runProg(prog, useJit, maxBudget = 100000000) {
   }
   const dt = (performance.now() - t0) / 1000;
   const abiPtr = ex.emu_jit_abi_ptr();
-  const abi = new Uint32Array(ex.memory.buffer, abiPtr, 26);
+  const abi = new Uint32Array(ex.memory.buffer, abiPtr, 32);
   const cpuDv = new DataView(ex.memory.buffer, abi[0]);
   const regs = [];
   for (let r = 0; r < 32; r++) regs.push(cpuDv.getBigUint64(abi[1] + r * 8, true));
@@ -203,6 +203,106 @@ async function runProg(prog, useJit, maxBudget = 100000000) {
   const mInterp = (interp.steps / 1e6 / interp.dt).toFixed(1);
   const mJit = (jitted.steps / 1e6 / jitted.dt).toFixed(1);
   console.log(`PASS test_jit_mem_bench: interp=${mInterp} MIPS (${interp.dt.toFixed(3)}s) vs JIT=${mJit} MIPS (${jitted.dt.toFixed(3)}s) [${(interp.dt / jitted.dt).toFixed(2)}x]`);
+}
+
+// Test 4: Trace + Side-Exits loop (modeled on Alpine 0xffffffff8013564e)
+for (const tc of [
+  { name: "early_exit1", limit: 2000, stopAt: 1300, skipAt: 5000 },
+  { name: "early_exit2", limit: 2000, stopAt: 5000, skipAt: 1400 },
+  { name: "full_loop",   limit: 2000, stopAt: 5000, skipAt: 6000 },
+]) {
+  const body = [
+    encI(0, 0, 0, 10, 0x13),                     // addi a0, x0, 0 (idx)
+    ((tc.limit & 0xfffff000) | (11 << 7) | 0x37) >>> 0,
+    encI(tc.limit & 0xfff, 11, 0, 11, 0x13),     // a1 = limit
+    ((tc.stopAt & 0xfffff000) | (12 << 7) | 0x37) >>> 0,
+    encI(tc.stopAt & 0xfff, 12, 0, 12, 0x13),    // a2 = stopAt (side-exit 1)
+    ((tc.skipAt & 0xfffff000) | (13 << 7) | 0x37) >>> 0,
+    encI(tc.skipAt & 0xfff, 13, 0, 13, 0x13),    // a3 = skipAt (side-exit 2)
+    encI(0, 0, 0, 14, 0x13),                     // addi a4, x0, 0 (acc)
+    // loop @ +32 (index 8):
+    encI(1, 10, 0, 10, 0x13),                    // addi a0, a0, 1
+    encB(28, 12, 10, 0),                         // beq a0, a2, exit1 (+28 -> idx 16)
+    encB(28, 13, 10, 0),                         // beq a0, a3, exit2 (+28 -> idx 17)
+    encR(0, 10, 14, 0, 14, 0x33),                // add a4, a4, a0
+    encI(3, 14, 4, 14, 0x13),                    // xori a4, a4, 3
+    encB(-20, 11, 10, 1),                        // bne a0, a1, loop (-20 -> idx 8)
+    // normal fallthrough @ idx 14:
+    encI(101, 0, 0, 15, 0x13),                   // a5 = 101
+    ...poweroff().slice(0, 0),
+    (((28) & 0xfff) << 0), // placeholder replaced below
+  ];
+  // Build cleanly without index arithmetic guesswork
+  const p = [
+    encI(0, 0, 0, 10, 0x13),                     // 0: a0 = 0
+    ((tc.limit & 0xfffff000) | (11 << 7) | 0x37) >>> 0, // 1
+    encI(tc.limit & 0xfff, 11, 0, 11, 0x13),     // 2: a1 = limit
+    ((tc.stopAt & 0xfffff000) | (12 << 7) | 0x37) >>> 0, // 3
+    encI(tc.stopAt & 0xfff, 12, 0, 12, 0x13),    // 4: a2 = stopAt
+    ((tc.skipAt & 0xfffff000) | (13 << 7) | 0x37) >>> 0, // 5
+    encI(tc.skipAt & 0xfff, 13, 0, 13, 0x13),    // 6: a3 = skipAt
+    encI(0, 0, 0, 14, 0x13),                     // 7: a4 = 0
+    // 8: loop
+    encI(1, 10, 0, 10, 0x13),                    // 8: a0++
+    encB((16 - 9) * 4, 12, 10, 0),               // 9: beq a0, a2, exit1 (16)
+    encB((18 - 10) * 4, 13, 10, 0),              // 10: beq a0, a3, exit2 (18)
+    encR(0, 10, 14, 0, 14, 0x33),                // 11: a4 += a0
+    encI(3, 14, 4, 14, 0x13),                    // 12: a4 ^= 3
+    encB((8 - 13) * 4, 11, 10, 1),               // 13: bne a0, a1, loop (8)
+    encI(101, 0, 0, 15, 0x13),                   // 14: a5 = 101 (normal)
+    (((20 - 15) * 4) & 0xff000) | ((((20 - 15) * 4) & 0x800) << 9) | ((((20 - 15) * 4) & 0x7fe) << 20) | 0x6f, // 15: j done (20)
+    encI(202, 0, 0, 15, 0x13),                   // 16: exit1: a5 = 202
+    (((20 - 17) * 4) & 0xff000) | ((((20 - 17) * 4) & 0x800) << 9) | ((((20 - 17) * 4) & 0x7fe) << 20) | 0x6f, // 17: j done (20)
+    encI(303, 0, 0, 15, 0x13),                   // 18: exit2: a5 = 303
+    encI(0, 0, 0, 0, 0x13),                      // 19: nop
+    ...poweroff(),                               // 20: done
+  ];
+  void body;
+  const prog = makeTrampolineWithSatp(p);
+  const interp = await runProg(prog, false);
+  const jitted = await runProg(prog, true);
+  assert.deepEqual(jitted.regs, interp.regs, `Side-exit (${tc.name}) regs mismatch!`);
+  assert.equal(jitted.steps, interp.steps, `Side-exit (${tc.name}) instret mismatch!`);
+  assert.equal(jitted.stats.sideExitBlocks, 1, `Expected 1 side-exit block for ${tc.name}`);
+  console.log(`PASS test_jit_side_exit[${tc.name}]: regs+instret exact (a5=${jitted.regs[15]}, steps=${jitted.steps}, stats=${JSON.stringify(jitted.stats)})`);
+}
+
+// Test 5: jit_tab instant re-entry & permanent blacklist (until flush)
+{
+  const encJ = (imm) => {
+    const u = imm | 0;
+    return ((((u >>> 20) & 1) << 31) | (((u >>> 1) & 0x3ff) << 21) | (((u >>> 11) & 1) << 20) | (((u >>> 12) & 0xff) << 12) | 0x6f) >>> 0;
+  };
+  const body = [
+    encI(700, 0, 0, 20, 0x13),                   // 0: s4 = 700 outer calls
+    encI(0, 0, 0, 21, 0x13),                     // 1: s5 = 0 checksum
+    // 2: outer_loop (calls inner_ok with 60 iters = 180 insns/call >= 160, and inner_rej with div -> rejected!)
+    encI(60, 0, 0, 10, 0x13),                    // 2: a0 = 60
+    // 3: inner_ok (compiled once on ~512th iter, instantReentry thereafter!)
+    encI(1, 21, 0, 21, 0x13),                    // 3: s5 += 1
+    encI(-1, 10, 0, 10, 0x13),                   // 4: a0 -= 1
+    encB((3 - 5) * 4, 0, 10, 1),                 // 5: bne a0, x0, inner_ok (3)
+    // 6: inner_rej (uses DIV which JIT rejects -> blacklisted once, never re-yields!)
+    encI(2, 0, 0, 11, 0x13),                     // 6: a1 = 2
+    encI(100, 0, 0, 12, 0x13),                   // 7: a2 = 100
+    // 8: div loop
+    encR(1, 11, 12, 4, 12, 0x33),                // 8: div a2, a2, a1
+    encB((8 - 9) * 4, 0, 12, 1),                 // 9: bne a2, x0, div_loop (8)
+    // 10: outer_loop tail
+    encI(-1, 20, 0, 20, 0x13),                   // 10: s4 -= 1
+    encB((2 - 11) * 4, 0, 20, 1),                // 11: bne s4, x0, outer_loop (2)
+    ...poweroff(),                               // 12
+  ];
+  void encJ;
+  const prog = makeTrampolineWithSatp(body);
+  const interp = await runProg(prog, false);
+  const jitted = await runProg(prog, true);
+  assert.deepEqual(jitted.regs, interp.regs, "jit_tab test regs mismatch!");
+  assert.equal(jitted.steps, interp.steps, "jit_tab test instret mismatch!");
+  assert.ok(jitted.stats.compiled >= 1, `Expected >=1 compiled block, got ${JSON.stringify(jitted.stats)}`);
+  assert.ok(jitted.stats.instantReentries >= 100, `Expected >=100 instant re-entries, got ${JSON.stringify(jitted.stats)}`);
+  assert.equal(jitted.stats.rejected, 2, `Expected exactly 2 rejected PCs (outer_loop + div_loop, blacklisted once each), got ${jitted.stats.rejected}`);
+  console.log(`PASS test_jit_tab_reentry_blacklist: regs+instret exact (stats=${JSON.stringify(jitted.stats)})`);
 }
 
 console.log("ALL JIT TESTS PASSED!");

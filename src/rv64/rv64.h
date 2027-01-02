@@ -461,14 +461,24 @@ typedef struct rv64_state {
     uint32_t fb_height;
     bool fb_dirty;
 
-    /* Status / fault reporting */
+/* Phase 3B JIT fast tag table (BSS, 0 B in .wasm) */
+#define RV64_JIT_TAB_SIZE 512u
+#define RV64_JIT_TAB_MASK (RV64_JIT_TAB_SIZE - 1u)
+enum { RV64_JIT_COLD = 0, RV64_JIT_COMPILED = 1, RV64_JIT_BLACKLIST = 2 };
+
+/* Status / fault reporting */
     rv64_status_t status;
     uint64_t fault_pc;
     uint64_t fault_cause;
     uint64_t fault_tval;
     bool jit_enabled;
     uint64_t jit_hot_pc;
-    uint16_t jit_hot_hits[256];
+    uint32_t jit_k_gen;
+    uint32_t jit_flush_vaddr_seq;
+    uint64_t jit_last_flush_vpn;
+    uint64_t jit_tab_pc[RV64_JIT_TAB_SIZE];
+    uint16_t jit_hot_hits[RV64_JIT_TAB_SIZE];
+    uint8_t  jit_tab_state[RV64_JIT_TAB_SIZE];
 #ifdef RV64_TAILCALL
     uint32_t tc_rem_base;
 #endif
@@ -589,6 +599,7 @@ rv64_status_t rv64_run(rv64_state_t *cpu, uint32_t max_instructions);
 void rv64_update_mmu_perm(rv64_state_t *cpu);
 void rv64_tlb_flush_all(rv64_state_t *cpu);
 void rv64_tlb_flush_satp(rv64_state_t *cpu);
+void rv64_tlb_flush_asid(rv64_state_t *cpu);
 void rv64_tlb_flush_vaddr(rv64_state_t *cpu, uint64_t vaddr);
 bool rv64_translate(rv64_state_t *cpu, uint64_t vaddr, rv64_access_t acc,
                     uint64_t *paddr_out, uint64_t *cause_out);

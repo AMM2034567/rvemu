@@ -602,6 +602,7 @@ void rv64_reset(rv64_state_t *cpu, uint64_t start_pc, uint64_t dtb_addr, bool us
     cpu->tlb_gen = 1u;
     cpu->icache_gen = 1u;
     cpu->u_icache_gen = 1u;
+    cpu->jit_k_gen = 1u;
     if (dcache) {
         for (uint32_t i = 0; i < RV64_DCACHE_SIZE; ++i) dcache[i].gen = 0;
     }
@@ -692,6 +693,9 @@ void rv64_icache_flush(rv64_state_t *cpu) {
 #endif
     cpu->icache_gen++;
     cpu->u_icache_gen++;
+    cpu->jit_k_gen++;
+    if (cpu->jit_k_gen == 0u) cpu->jit_k_gen = 1u;
+    cpu->jit_flush_vaddr_seq += 2u; /* FENCE.I: JS verifies rawBytes before reusing blocks */
     cpu->last_ipage_gen = 0;
     if (RV64_UNLIKELY(cpu->icache_gen == 0u || cpu->u_icache_gen == 0u)) {
         cpu->icache_gen = 1u;
@@ -1317,8 +1321,12 @@ static __attribute__((noinline)) void rv64_exec_slow(rv64_state_t *cpu, const rv
                     if (rs2 != 0) cpu->prof.sfence_asid_nonzero++;
                     if (rs1 == 0) cpu->prof.tlb_flush_all_sfence++;
 #endif
-                    if (rs1 == 0) rv64_tlb_flush_all(cpu);
-                    else rv64_tlb_flush_vaddr(cpu, rv1);
+                    if (rs1 == 0) {
+                        if (rs2 == 0) rv64_tlb_flush_all(cpu);
+                        else rv64_tlb_flush_asid(cpu);
+                    } else {
+                        rv64_tlb_flush_vaddr(cpu, rv1);
+                    }
                 } else {
                     take_trap(cpu, RV64_CAUSE_ILLEGAL_INSTR, insn, pc);
                     goto end_insn;
@@ -1520,8 +1528,19 @@ static rv64_status_t rv64_run_switch(rv64_state_t *cpu, uint32_t max_instruction
 
 #define SW_BACK_EDGE(old_pc, new_pc, s) do { \
     if (RV64_UNLIKELY(jit_en && pc == (new_pc) && (new_pc) < (old_pc))) { \
-        uint32_t _h = (uint32_t)(((new_pc) >> 1u) & 255u); \
-        if (RV64_UNLIKELY(++cpu->jit_hot_hits[_h] >= 1024u)) { \
+        uint32_t _h = (uint32_t)(((new_pc) >> 1u) & RV64_JIT_TAB_MASK); \
+        uint8_t _jst = cpu->jit_tab_state[_h]; \
+        if (cpu->jit_tab_pc[_h] == (new_pc)) { \
+            if (_jst == RV64_JIT_COMPILED) { \
+                cpu->pc = (new_pc); \
+                cpu->jit_hot_pc = (new_pc); \
+                SW_SYNC_STEP(s); \
+                cpu->status = RV64_STATUS_JIT_REQ; \
+                return RV64_STATUS_JIT_REQ; \
+            } \
+            if (_jst == RV64_JIT_BLACKLIST) break; \
+        } \
+        if (RV64_UNLIKELY(++cpu->jit_hot_hits[_h] >= 512u)) { \
             cpu->jit_hot_hits[_h] = 0u; \
             cpu->pc = (new_pc); \
             cpu->jit_hot_pc = (new_pc); \
